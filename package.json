@@ -1,0 +1,31 @@
+{
+  "name": "glyphforge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "GlyphForge — GPU-accelerated ASCII Art, Pixel Dot-Matrix, and 3D Raymarched Shader Workbench",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BR1LL14N/GlyphForge.git"
+  },
+  "scripts": {
+    "dev": "vite --port 5175",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "preview": "vite preview --port 4175"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.5.2",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

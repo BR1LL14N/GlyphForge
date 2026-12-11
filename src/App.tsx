@@ -1,0 +1,885 @@
+import { Download } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ExportDialog, type VideoExportFormat } from "./components/ExportDialog";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { MediaSidebar, type MediaInfo, type StudioPreset } from "./components/MediaSidebar";
+import { PreviewStage } from "./components/PreviewStage";
+import { drawAsciiTextToCanvas } from "./engine/canvasText";
+import { drawDotMatrixToCanvas } from "./engine/dotMatrix";
+import { renderLineArtGrid } from "./engine/lineArt";
+import { GridBufferPool, sampleFrame } from "./engine/sampler";
+import { renderSdf3d } from "./engine/sdf3d";
+import { renderTrueColorAnsi, toAnsiString } from "./engine/trueColorAnsi";
+import { WebGLAsciiRenderer } from "./engine/webglRenderer";
+import {
+  DEFAULT_CONFIG,
+  type AsciiTextOutput,
+  type GridSample,
+  type RawFrameInput,
+  type RenderMode,
+  type SdfSceneKind,
+  type SourceKind,
+  type StudioConfig,
+} from "./engine/types";
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function createDemoPhotoCanvas(): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = 640;
+  c.height = 480;
+  const ctx = c.getContext("2d")!;
+
+  // Twilight sky gradient
+  const sky = ctx.createLinearGradient(0, 0, 0, 310);
+  sky.addColorStop(0, "#090f28");
+  sky.addColorStop(0.55, "#1e2e66");
+  sky.addColorStop(1, "#e86f68");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, 640, 310);
+
+  // Glowing sun
+  const sun = ctx.createRadialGradient(430, 175, 10, 430, 175, 92);
+  sun.addColorStop(0, "#fff8d6");
+  sun.addColorStop(0.42, "#ffbe55");
+  sun.addColorStop(1, "rgba(255,110,70,0)");
+  ctx.fillStyle = sun;
+  ctx.beginPath();
+  ctx.arc(430, 175, 92, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp geometric mountain peaks (great contrast for Line-Art, Dot-Matrix, and 3D Relief)
+  ctx.fillStyle = "#16203d";
+  ctx.beginPath();
+  ctx.moveTo(0, 310);
+  ctx.lineTo(140, 145);
+  ctx.lineTo(270, 255);
+  ctx.lineTo(395, 160);
+  ctx.lineTo(540, 275);
+  ctx.lineTo(640, 190);
+  ctx.lineTo(640, 310);
+  ctx.closePath();
+  ctx.fill();
+
+  // Reflective lake
+  const water = ctx.createLinearGradient(0, 310, 0, 480);
+  water.addColorStop(0, "#19264d");
+  water.addColorStop(1, "#070b17");
+  ctx.fillStyle = water;
+  ctx.fillRect(0, 310, 640, 170);
+
+  // Shimmering sun reflection bands on water
+  for (let i = 0; i < 9; i++) {
+    const y = 322 + i * 16;
+    const w = 120 - i * 9;
+    ctx.fillStyle = `rgba(255, 206, 120, ${0.75 - i * 0.07})`;
+    ctx.fillRect(430 - w / 2 + Math.sin(i) * 8, y, w, 5);
+  }
+
+  // Stylized tree silhouette on the left
+  ctx.strokeStyle = "#080d1a";
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(95, 420);
+  ctx.lineTo(115, 230);
+  ctx.lineTo(65, 165);
+  ctx.moveTo(115, 230);
+  ctx.lineTo(175, 185);
+  ctx.stroke();
+
+  ctx.fillStyle = "#144240";
+  ctx.beginPath();
+  ctx.arc(115, 165, 66, 0, Math.PI * 2);
+  ctx.fill();
+
+  return c;
+}
+
+export function App() {
+  const [config, setConfig] = useState<StudioConfig>(DEFAULT_CONFIG);
+  const [media, setMedia] = useState<MediaInfo>({
+    kind: "photo",
+    name: "Sunset Demo",
+    width: 640,
+    height: 480,
+  });
+  const [splitCompare, setSplitCompare] = useState(false);
+  const [splitPos, setSplitPos] = useState(50);
+  const [playing, setPlaying] = useState(true);
+  const [loop, setLoop] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [fps, setFps] = useState(30);
+  const [gridDims, setGridDims] = useState({ cols: 112, rows: 84 });
+  const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportingMsg, setExportingMsg] = useState<string | null>(null);
+  const [backendOk, setBackendOk] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [activePresetId, setActivePresetId] = useState<string | null>("neon-dotmatrix");
+  const [stagePulse, setStagePulse] = useState(false);
+  const pulseTimerRef = useRef<number | null>(null);
+
+  const triggerStagePulse = useCallback(() => {
+    setStagePulse(false);
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    requestAnimationFrame(() => {
+      setStagePulse(true);
+      pulseTimerRef.current = window.setTimeout(() => setStagePulse(false), 220);
+    });
+  }, []);
+
+  const outputCanvasRef = useRef<HTMLCanvasElement>(null);
+  const webglRef = useRef<WebGLAsciiRenderer | null>(null);
+  const webglAttemptedRef = useRef(false);
+  const lastRenderTimeRef = useRef(0);
+  const compareCanvasRef = useRef<HTMLCanvasElement>(null);
+  const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
+  const sourceVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const sourceFileRef = useRef<File | null>(null);
+  const videoUrlRef = useRef<string | null>(null);
+  const poolRef = useRef(new GridBufferPool());
+  const cachedFrameRef = useRef<RawFrameInput | null>(null);
+  const lastTextOutRef = useRef<AsciiTextOutput | null>(null);
+  const gridDimsRef = useRef({ cols: 112, rows: 84 });
+  const lastUiTimeRef = useRef(0);
+  const configRef = useRef(config);
+  const mediaKindRef = useRef<SourceKind>(media.kind);
+  const splitRef = useRef(splitCompare);
+  const splitPosRef = useRef(splitPos);
+  const playingRef = useRef(playing);
+
+  configRef.current = config;
+  mediaKindRef.current = media.kind;
+  splitRef.current = splitCompare;
+  splitPosRef.current = splitPos;
+  playingRef.current = playing;
+
+  const syncGridDims = useCallback((cols: number, rows: number) => {
+    if (gridDimsRef.current.cols !== cols || gridDimsRef.current.rows !== rows) {
+      gridDimsRef.current = { cols, rows };
+      setGridDims({ cols, rows });
+    }
+  }, []);
+
+  // Check backend FFmpeg bridge availability
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok) setBackendOk(true);
+      })
+      .catch(() => setBackendOk(false));
+  }, []);
+
+  const extractSourceToRawFrame = useCallback((el: CanvasImageSource, srcW: number, srcH: number, maxWidthCap = 640): RawFrameInput | null => {
+    if (!srcW || !srcH) return null;
+    if (!samplerCanvasRef.current) samplerCanvasRef.current = document.createElement("canvas");
+    const sc = samplerCanvasRef.current;
+    // Cap offscreen sampling surface proportionally to target grid columns so GPU->CPU readback stays 60 FPS
+    const maxW = Math.min(640, Math.max(160, maxWidthCap));
+    const scale = srcW > maxW ? maxW / srcW : 1;
+    const w = Math.max(8, Math.round(srcW * scale));
+    const h = Math.max(8, Math.round(srcH * scale));
+    if (sc.width !== w || sc.height !== h) {
+      sc.width = w;
+      sc.height = h;
+    }
+    const sctx = sc.getContext("2d", { willReadFrequently: true });
+    if (!sctx) return null;
+    sctx.drawImage(el, 0, 0, w, h);
+    const img = sctx.getImageData(0, 0, w, h);
+    return { width: w, height: h, rgba: img.data };
+  }, []);
+
+  const renderOnce = useCallback(
+    (timeSec: number) => {
+      const canvas = outputCanvasRef.current;
+      if (!canvas) return;
+      lastRenderTimeRef.current = timeSec;
+
+      if (!webglAttemptedRef.current) {
+        webglAttemptedRef.current = true;
+        webglRef.current = WebGLAsciiRenderer.tryCreate(canvas);
+      }
+
+      const cfg = configRef.current;
+      const kind = mediaKindRef.current;
+      const glRenderer = webglRef.current;
+
+      if (glRenderer) {
+        let srcEl: TexImageSource | null = null;
+        let srcW = 640;
+        let srcH = 480;
+        if (kind === "video") {
+          const vid = sourceVideoElRef.current;
+          if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+            srcEl = vid;
+            srcW = vid.videoWidth;
+            srcH = vid.videoHeight;
+          }
+        } else if (kind === "photo" && sourceImageRef.current) {
+          srcEl = sourceImageRef.current;
+          srcW = media.width;
+          srcH = media.height;
+        }
+        const splitFrac = splitRef.current && kind !== "procedural-3d" ? splitPosRef.current / 100 : -1;
+        const dims = glRenderer.render(canvas, cfg, kind, srcEl, srcW, srcH, timeSec, splitFrac);
+        if (dims) syncGridDims(dims.cols, dims.rows);
+      } else {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        let raw: RawFrameInput | null = cachedFrameRef.current;
+        if (kind === "video") {
+          const vid = sourceVideoElRef.current;
+          if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+            raw = extractSourceToRawFrame(vid, vid.videoWidth, vid.videoHeight, cfg.common.columns * 2);
+            cachedFrameRef.current = raw;
+          }
+        } else if (kind === "photo" && !raw && sourceImageRef.current) {
+          raw = extractSourceToRawFrame(sourceImageRef.current, media.width, media.height, 640);
+          cachedFrameRef.current = raw;
+        }
+
+        const isProceduralSdf = cfg.mode === "sdf-3d" && (kind === "procedural-3d" || cfg.sdf3d.scene !== "relief");
+        let sample: GridSample | null = null;
+        if (raw && !isProceduralSdf) {
+          sample = sampleFrame(raw, cfg.common, poolRef.current);
+        }
+
+        if (cfg.mode === "dot-matrix") {
+          if (!sample) return;
+          lastTextOutRef.current = null;
+          const dotPitch = Math.max(4, Math.round(cfg.common.fontSizePx * 0.72));
+          drawDotMatrixToCanvas(ctx, canvas, sample, cfg.dotMatrix, dotPitch);
+          syncGridDims(sample.cols, sample.rows);
+        } else if (cfg.mode === "line-art") {
+          if (!sample) return;
+          const out = renderLineArtGrid(sample, cfg.lineArt);
+          lastTextOutRef.current = out;
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          syncGridDims(out.cols, out.rows);
+        } else if (cfg.mode === "truecolor-ansi") {
+          if (!sample) return;
+          const out = renderTrueColorAnsi(sample, cfg.trueColorAnsi);
+          lastTextOutRef.current = out;
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          syncGridDims(out.cols, out.rows);
+        } else {
+          const procRows = Math.max(18, Math.round(cfg.common.columns * 0.48));
+          const out = renderSdf3d(isProceduralSdf ? null : sample, cfg.sdf3d, timeSec, { cols: cfg.common.columns, rows: procRows }, cfg.common.cellAspect);
+          lastTextOutRef.current = out;
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          syncGridDims(out.cols, out.rows);
+        }
+
+        // Canvas2D fallback split-compare overlay (not needed when WebGL2 draws split directly on GPU)
+        if (splitRef.current && kind !== "procedural-3d") {
+          const cmp = compareCanvasRef.current;
+          const drawSource = kind === "video" ? sourceVideoElRef.current : sourceImageRef.current;
+          if (cmp && drawSource) {
+            if (cmp.width !== canvas.width || cmp.height !== canvas.height) {
+              cmp.width = canvas.width;
+              cmp.height = canvas.height;
+            }
+            const cctx = cmp.getContext("2d");
+            if (cctx) cctx.drawImage(drawSource, 0, 0, cmp.width, cmp.height);
+          }
+        }
+      }
+    },
+    [extractSourceToRawFrame, media.height, media.width, syncGridDims],
+  );
+
+  // Build plain/ANSI text output strictly on demand for clipboard copy & .txt/.ans export
+  const computeCurrentTextOutput = useCallback((): AsciiTextOutput | null => {
+    const cfg = configRef.current;
+    if (cfg.mode === "dot-matrix") return null;
+    const kind = mediaKindRef.current;
+    const isProceduralSdf = cfg.mode === "sdf-3d" && (kind === "procedural-3d" || cfg.sdf3d.scene !== "relief");
+
+    let sample: GridSample | null = null;
+    if (!isProceduralSdf) {
+      let raw: RawFrameInput | null = cachedFrameRef.current;
+      if (kind === "video") {
+        const vid = sourceVideoElRef.current;
+        if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+          raw = extractSourceToRawFrame(vid, vid.videoWidth, vid.videoHeight, 640);
+        }
+      } else if (kind === "photo" && !raw && sourceImageRef.current) {
+        raw = extractSourceToRawFrame(sourceImageRef.current, media.width, media.height, 640);
+        cachedFrameRef.current = raw;
+      }
+      if (!raw) return lastTextOutRef.current;
+      sample = sampleFrame(raw, cfg.common, poolRef.current);
+    }
+
+    if (cfg.mode === "line-art") return sample ? renderLineArtGrid(sample, cfg.lineArt) : null;
+    if (cfg.mode === "truecolor-ansi") return sample ? renderTrueColorAnsi(sample, cfg.trueColorAnsi) : null;
+    const procRows = Math.max(18, Math.round(cfg.common.columns * 0.48));
+    return renderSdf3d(isProceduralSdf ? null : sample, cfg.sdf3d, lastRenderTimeRef.current, { cols: cfg.common.columns, rows: procRows }, cfg.common.cellAspect);
+  }, [extractSourceToRawFrame, media.height, media.width]);
+
+  // Initialize demo photo on mount
+  const loadDemoPhoto = useCallback(() => {
+    if (videoUrlRef.current) {
+      URL.revokeObjectURL(videoUrlRef.current);
+      videoUrlRef.current = null;
+    }
+    if (sourceVideoElRef.current) {
+      sourceVideoElRef.current.pause();
+      sourceVideoElRef.current = null;
+    }
+    sourceFileRef.current = null;
+    const demo = createDemoPhotoCanvas();
+    sourceImageRef.current = demo;
+    cachedFrameRef.current = null;
+    webglRef.current?.invalidateStaticSource();
+    setMedia({ kind: "photo", name: "Sunset Demo", width: demo.width, height: demo.height });
+    setCurrentTime(0);
+    setConfig((prev) => ({
+      ...prev,
+      sdf3d: { ...prev.sdf3d, scene: "relief" },
+    }));
+  }, [extractSourceToRawFrame]);
+
+  useEffect(() => {
+    loadDemoPhoto();
+    return () => {
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+      webglRef.current?.dispose();
+      webglRef.current = null;
+      webglAttemptedRef.current = false;
+    };
+  }, [loadDemoPhoto]);
+
+  // Real-time RAF loop
+  useEffect(() => {
+    let rafId = 0;
+    let frameCount = 0;
+    let lastFpsStamp = performance.now();
+
+    const tick = (now: number) => {
+      const kind = mediaKindRef.current;
+      const cfg = configRef.current;
+      const animating =
+        (kind === "video" && playingRef.current) ||
+        (cfg.mode === "sdf-3d" && cfg.sdf3d.autoSpin && playingRef.current);
+
+      renderOnce(now * 0.001);
+
+      const vid = sourceVideoElRef.current;
+      if (kind === "video" && vid && Math.abs(vid.currentTime - lastUiTimeRef.current) >= 0.1) {
+        lastUiTimeRef.current = vid.currentTime;
+        setCurrentTime(vid.currentTime);
+      }
+
+      frameCount++;
+      const elapsed = now - lastFpsStamp;
+      if (elapsed >= 500) {
+        setFps(animating ? Math.round((frameCount * 1000) / elapsed) : 60);
+        frameCount = 0;
+        lastFpsStamp = now;
+      }
+
+      if (animating) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const kind = media.kind;
+    const shouldLoop =
+      (kind === "video" && playing) ||
+      (config.mode === "sdf-3d" && config.sdf3d.autoSpin && playing);
+
+    if (shouldLoop) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      renderOnce(performance.now() * 0.001);
+    }
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [config, media, playing, splitCompare, splitPos, renderOnce]);
+
+  const loadFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const file = Array.from(fileList)[0];
+      if (!file) return;
+      setStatusNote(null);
+
+      const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+      const isVideo = file.type.startsWith("video/") || /\.(mp4|webm|mov|mkv|avi|m4v)$/i.test(file.name);
+
+      if (!isImage && !isVideo) {
+        setStatusNote("Format file tidak didukung. Pilih foto atau video.");
+        return;
+      }
+
+      if (videoUrlRef.current) {
+        URL.revokeObjectURL(videoUrlRef.current);
+        videoUrlRef.current = null;
+      }
+      if (sourceVideoElRef.current) {
+        sourceVideoElRef.current.pause();
+        sourceVideoElRef.current = null;
+      }
+
+      if (isImage) {
+        setLoadingMsg("Memuat foto…");
+        try {
+          const url = URL.createObjectURL(file);
+          const img = new window.Image();
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error("Gagal membaca gambar"));
+            img.src = url;
+          });
+          sourceFileRef.current = file;
+          sourceImageRef.current = img;
+          cachedFrameRef.current = null;
+          webglRef.current?.invalidateStaticSource();
+          URL.revokeObjectURL(url);
+          setMedia({ kind: "photo", name: file.name, width: img.naturalWidth, height: img.naturalHeight });
+          setConfig((prev) => ({
+            ...prev,
+            sdf3d: { ...prev.sdf3d, scene: "relief" },
+          }));
+        } catch (err) {
+          setStatusNote((err as Error).message);
+        } finally {
+          setLoadingMsg(null);
+        }
+        return;
+      }
+
+      // Video upload with automatic FFmpeg H.264 fallback if codec unsupported by Chromium
+      setLoadingMsg("Memuat video…");
+      const tryPlayVideo = async (blobOrFile: Blob): Promise<HTMLVideoElement> => {
+        const url = URL.createObjectURL(blobOrFile);
+        const vid = document.createElement("video");
+        vid.playsInline = true;
+        vid.loop = loop;
+        vid.muted = muted;
+        vid.preload = "auto";
+        await new Promise<void>((resolve, reject) => {
+          vid.onloadeddata = () => {
+            if (vid.videoWidth > 0 && vid.videoHeight > 0) resolve();
+            else {
+              URL.revokeObjectURL(url);
+              reject(new Error("Track video tidak terbaca oleh browser"));
+            }
+          };
+          vid.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error("Codec video tidak didukung browser"));
+          };
+          vid.src = url;
+        });
+        videoUrlRef.current = url;
+        return vid;
+      };
+
+      try {
+        let vid: HTMLVideoElement;
+        try {
+          vid = await tryPlayVideo(file);
+        } catch {
+          if (!backendOk) throw new Error("Format video ini belum bisa diputar langsung di browser. Coba unggah MP4 atau WebM.");
+          setLoadingMsg("Menyiapkan video…");
+          const fd = new FormData();
+          fd.append("file", file);
+          const resp = await fetch("/api/transcode-input", { method: "POST", body: fd });
+          if (!resp.ok) throw new Error("Gagal mengonversi video input.");
+          const converted = await resp.blob();
+          vid = await tryPlayVideo(converted);
+        }
+
+        sourceFileRef.current = file;
+        sourceImageRef.current = null;
+        sourceVideoElRef.current = vid;
+        cachedFrameRef.current = extractSourceToRawFrame(vid, vid.videoWidth, vid.videoHeight);
+        setMedia({
+          kind: "video",
+          name: file.name,
+          width: vid.videoWidth,
+          height: vid.videoHeight,
+          durationSec: vid.duration,
+        });
+        setCurrentTime(0);
+        setPlaying(true);
+        setConfig((prev) => ({
+          ...prev,
+          sdf3d: { ...prev.sdf3d, scene: "relief" },
+        }));
+        await vid.play().catch(() => undefined);
+      } catch (err) {
+        setStatusNote((err as Error).message);
+      } finally {
+        setLoadingMsg(null);
+      }
+    },
+    [backendOk, extractSourceToRawFrame, loop, muted],
+  );
+
+  // Support Ctrl+V paste images from clipboard
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) void loadFiles(files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [loadFiles]);
+
+  // Sync video loop & mute controls
+  useEffect(() => {
+    const vid = sourceVideoElRef.current;
+    if (!vid) return;
+    vid.loop = loop;
+    vid.muted = muted;
+  }, [loop, muted]);
+
+  const changeMode = (mode: RenderMode) => {
+    setActivePresetId(null);
+    triggerStagePulse();
+    setConfig((prev) => ({
+      ...prev,
+      mode,
+      common: {
+        ...prev.common,
+        cellAspect: mode === "dot-matrix" ? 1.0 : 0.52,
+      },
+    }));
+  };
+
+  const SCENE_NAMES: Record<Exclude<SdfSceneKind, "relief">, string> = {
+    torus: "Donut 3D",
+    metaballs: "Metaballs 3D",
+    cube: "Kubus 3D",
+    terrain: "Terrain 3D",
+  };
+
+  const switchTo3dScene = (scene: Exclude<SdfSceneKind, "relief">) => {
+    if (sourceVideoElRef.current) sourceVideoElRef.current.pause();
+    setActivePresetId(null);
+    triggerStagePulse();
+    setMedia({ kind: "procedural-3d", name: SCENE_NAMES[scene], width: 640, height: 480 });
+    setPlaying(true);
+    setConfig((prev) => ({
+      ...prev,
+      mode: "sdf-3d",
+      common: { ...prev.common, cellAspect: 0.52 },
+      sdf3d: { ...prev.sdf3d, scene, autoSpin: true },
+    }));
+  };
+
+  const handleResetCommon = () => {
+    setActivePresetId(null);
+    setConfig((prev) => ({
+      ...prev,
+      common: {
+        ...DEFAULT_CONFIG.common,
+        cellAspect: prev.mode === "dot-matrix" ? 1.0 : 0.52,
+      },
+    }));
+  };
+
+  const handleTogglePlay = () => {
+    const vid = sourceVideoElRef.current;
+    if (media.kind === "video" && vid) {
+      if (playing) {
+        vid.pause();
+        setPlaying(false);
+      } else {
+        void vid.play();
+        setPlaying(true);
+      }
+      return;
+    }
+    setPlaying((p) => !p);
+  };
+
+  const handleSeek = (sec: number) => {
+    const vid = sourceVideoElRef.current;
+    if (!vid) return;
+    vid.currentTime = sec;
+    setCurrentTime(sec);
+    requestAnimationFrame(() => renderOnce(performance.now() * 0.001));
+  };
+
+  const handleExportPng = () => {
+    const canvas = outputCanvasRef.current;
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (blob) downloadBlob(blob, `ascii-${config.mode}.png`);
+    }, "image/png");
+  };
+
+  const handleExportText = () => {
+    const out = computeCurrentTextOutput();
+    if (!out) return;
+    downloadBlob(new Blob([out.lines.join("\n")], { type: "text/plain;charset=utf-8" }), `ascii-${config.mode}.txt`);
+  };
+
+  const handleExportAnsi = () => {
+    const out = computeCurrentTextOutput();
+    if (!out) return;
+    const ansi = toAnsiString(out, true);
+    downloadBlob(new Blob([ansi], { type: "text/plain;charset=utf-8" }), `ascii-${config.mode}.ans`);
+  };
+
+  const handleExportVideo = async ({
+    format,
+    fps: targetFps,
+    durationSec,
+    includeAudio,
+  }: {
+    format: VideoExportFormat;
+    fps: number;
+    durationSec: number;
+    includeAudio: boolean;
+  }) => {
+    const canvas = outputCanvasRef.current;
+    if (!canvas) return;
+    if (typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+      setStatusNote("Browser tidak mendukung perekaman Canvas MediaRecorder.");
+      return;
+    }
+
+    const vid = sourceVideoElRef.current;
+    const wasPlaying = playing;
+
+    setExportingMsg("Merekam frame ASCII…");
+    try {
+      const stream = canvas.captureStream(targetFps);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 });
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+
+      const stopped = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+      });
+
+      if (media.kind === "video" && vid) {
+        vid.pause();
+        vid.loop = false;
+        vid.currentTime = 0;
+        await new Promise<void>((res) => {
+          vid.onseeked = () => res();
+          setTimeout(res, 350);
+        });
+        setPlaying(true);
+        recorder.start(100);
+        await vid.play();
+        await new Promise<void>((res) => {
+          vid.onended = () => res();
+        });
+        recorder.stop();
+        vid.loop = loop;
+      } else {
+        setPlaying(true);
+        recorder.start(100);
+        await new Promise((r) => setTimeout(r, durationSec * 1000));
+        recorder.stop();
+      }
+
+      const webmBlob = await stopped;
+      if (!backendOk) {
+        downloadBlob(webmBlob, `ascii-${config.mode}.webm`);
+        setExportingMsg(null);
+        return;
+      }
+
+      setExportingMsg(`Mengonversi ke ${format.toUpperCase()} via FFmpeg…`);
+      const fd = new FormData();
+      fd.append("rendered_video", webmBlob, "canvas.webm");
+      if (media.kind === "video" && sourceFileRef.current) {
+        fd.append("source_video", sourceFileRef.current, sourceFileRef.current.name);
+      }
+      fd.append("format", format);
+      fd.append("fps", String(targetFps));
+      fd.append("include_audio", String(includeAudio && media.kind === "video"));
+
+      const resp = await fetch("/api/export/video", { method: "POST", body: fd });
+      if (!resp.ok) {
+        const errText = await resp.text();
+        throw new Error(errText || "Ekspor video gagal.");
+      }
+      const finalBlob = await resp.blob();
+      downloadBlob(finalBlob, `ascii-${config.mode}.${format}`);
+      setExportingMsg(null);
+      setExportOpen(false);
+    } catch (err) {
+      setStatusNote((err as Error).message);
+      setExportingMsg(null);
+    } finally {
+      setPlaying(wasPlaying);
+    }
+  };
+
+  const hasTextGrid = config.mode !== "dot-matrix";
+
+  return (
+    <div className="studio-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="brand">
+            <div className="brand-mark" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <rect x="2" y="2" width="4" height="4" rx="0.5" fill="#ecebe7" />
+                <rect x="8" y="2" width="4" height="4" rx="0.5" fill="#ecebe7" fillOpacity="0.45" />
+                <rect x="14" y="2" width="4" height="4" rx="0.5" fill="#ecebe7" />
+                <rect x="2" y="8" width="4" height="4" rx="0.5" fill="#ecebe7" fillOpacity="0.45" />
+                <rect x="8" y="8" width="4" height="4" rx="0.5" fill="#e5a00d" />
+                <rect x="14" y="8" width="4" height="4" rx="0.5" fill="#ecebe7" fillOpacity="0.45" />
+                <rect x="2" y="14" width="4" height="4" rx="0.5" fill="#ecebe7" />
+                <rect x="8" y="14" width="4" height="4" rx="0.5" fill="#ecebe7" fillOpacity="0.45" />
+                <rect x="14" y="14" width="4" height="4" rx="0.5" fill="#ecebe7" />
+              </svg>
+            </div>
+            <span className="brand-name">GlyphForge</span>
+          </div>
+
+          <span className="v-divider" />
+
+          <div className="source-crumb">
+            <span className="source-crumb-name">{media.name}</span>
+            <span className="mono-num">
+              {media.width}×{media.height}
+            </span>
+          </div>
+        </div>
+
+        <div className="topbar-right">
+          {statusNote && (
+            <button
+              type="button"
+              className="status-note text-action"
+              title="Klik untuk menutup pesan"
+              onClick={() => setStatusNote(null)}
+            >
+              {statusNote}
+            </button>
+          )}
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setExportOpen(true)}>
+            <Download size={14} strokeWidth={1.75} />
+            Ekspor
+          </button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        <MediaSidebar
+          media={media}
+          config={config}
+          activePresetId={activePresetId}
+          loadingMsg={loadingMsg}
+          onPickFiles={(f) => void loadFiles(f)}
+          onSwitchTo3dScene={switchTo3dScene}
+          onGenerateDemoPhoto={() => {
+            triggerStagePulse();
+            loadDemoPhoto();
+          }}
+          onApplyPreset={(preset: StudioPreset) => {
+            setActivePresetId(preset.id);
+            triggerStagePulse();
+            setConfig((prev) => preset.apply(prev));
+          }}
+        />
+
+        <PreviewStage
+          outputCanvasRef={outputCanvasRef}
+          compareCanvasRef={compareCanvasRef}
+          sourceKind={media.kind}
+          splitCompare={splitCompare}
+          splitPos={splitPos}
+          stagePulse={stagePulse}
+          onToggleSplit={() => setSplitCompare((s) => !s)}
+          onChangeSplitPos={setSplitPos}
+          playing={playing}
+          loop={loop}
+          muted={muted}
+          currentTime={currentTime}
+          duration={media.durationSec ?? 0}
+          fps={fps}
+          gridDims={gridDims}
+          onTogglePlay={handleTogglePlay}
+          onSeek={handleSeek}
+          onToggleLoop={() => setLoop((l) => !l)}
+          onToggleMute={() => setMuted((m) => !m)}
+        />
+
+        <InspectorPanel
+          config={config}
+          sourceKind={media.kind}
+          hasTextGrid={hasTextGrid}
+          onChangeMode={changeMode}
+          onUpdateCommon={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, common: { ...prev.common, ...patch } }));
+          }}
+          onResetCommon={handleResetCommon}
+          onUpdateLineArt={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, lineArt: { ...prev.lineArt, ...patch } }));
+          }}
+          onUpdateTrueColor={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, trueColorAnsi: { ...prev.trueColorAnsi, ...patch } }));
+          }}
+          onUpdateDotMatrix={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, dotMatrix: { ...prev.dotMatrix, ...patch } }));
+          }}
+          onUpdateSdf3d={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, sdf3d: { ...prev.sdf3d, ...patch } }));
+          }}
+          onCopyText={async () => {
+            const out = computeCurrentTextOutput();
+            if (!out) return;
+            await navigator.clipboard.writeText(out.lines.join("\n"));
+          }}
+          onCopyAnsi={async () => {
+            const out = computeCurrentTextOutput();
+            if (!out) return;
+            await navigator.clipboard.writeText(toAnsiString(out, true));
+          }}
+        />
+      </div>
+
+      <ExportDialog
+        open={exportOpen}
+        onClose={() => {
+          if (!exportingMsg) setExportOpen(false);
+        }}
+        sourceKind={media.kind}
+        hasTextOutput={hasTextGrid}
+        backendOk={backendOk}
+        exportingMsg={exportingMsg}
+        onExportPng={handleExportPng}
+        onExportText={handleExportText}
+        onExportAnsi={handleExportAnsi}
+        onExportVideo={handleExportVideo}
+      />
+    </div>
+  );
+}
