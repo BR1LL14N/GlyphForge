@@ -1,5 +1,6 @@
-import { Box, Film, ImagePlus, Upload } from "lucide-react";
+import { Bookmark, Box, Camera, Film, FolderDown, FolderUp, ImagePlus, Plus, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import type { CustomPreset } from "../engine/storage";
 import type { SdfSceneKind, SourceKind, StudioConfig } from "../engine/types";
 
 export interface MediaInfo {
@@ -8,6 +9,7 @@ export interface MediaInfo {
   width: number;
   height: number;
   durationSec?: number;
+  isWebcam?: boolean;
 }
 
 export interface StudioPreset {
@@ -108,23 +110,50 @@ export function MediaSidebar({
   media,
   config,
   activePresetId,
+  customPresets,
+  webcamActive,
   loadingMsg,
   onPickFiles,
+  onToggleWebcam,
   onSwitchTo3dScene,
   onGenerateDemoPhoto,
   onApplyPreset,
+  onApplyCustomPreset,
+  onSaveCustomPreset,
+  onDeleteCustomPreset,
+  onImportPresetsJson,
+  onExportPresetsJson,
 }: {
   media: MediaInfo;
   config: StudioConfig;
   activePresetId?: string | null;
+  customPresets: CustomPreset[];
+  webcamActive: boolean;
   loadingMsg: string | null;
   onPickFiles: (files: FileList | File[]) => void;
+  onToggleWebcam: () => void;
   onSwitchTo3dScene: (scene: Exclude<SdfSceneKind, "relief">) => void;
   onGenerateDemoPhoto: () => void;
   onApplyPreset: (preset: StudioPreset) => void;
+  onApplyCustomPreset: (preset: CustomPreset) => void;
+  onSaveCustomPreset: (name: string) => void;
+  onDeleteCustomPreset: (id: string) => void;
+  onImportPresetsJson: (jsonText: string) => void;
+  onExportPresetsJson: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const importJsonRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState("");
+
+  const submitPreset = () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed) return;
+    onSaveCustomPreset(trimmed);
+    setNewPresetName("");
+    setSavingPreset(false);
+  };
 
   return (
     <aside className="panel panel-left">
@@ -182,6 +211,15 @@ export function MediaSidebar({
           />
         </div>
 
+        <button
+          type="button"
+          className={`btn btn-sm ${webcamActive ? "btn-accent-active" : ""}`}
+          onClick={onToggleWebcam}
+        >
+          <Camera size={14} strokeWidth={1.5} />
+          {webcamActive ? "Hentikan Kamera" : "Buka Kamera Live"}
+        </button>
+
         {loadingMsg && (
           <div className="status-inline">
             <span className="status-dot" data-tone="warn" />
@@ -191,7 +229,9 @@ export function MediaSidebar({
 
         <div className="media-meta-row">
           <div className="media-meta-main">
-            {media.kind === "video" ? (
+            {media.isWebcam ? (
+              <Camera size={15} strokeWidth={1.5} color="var(--accent)" />
+            ) : media.kind === "video" ? (
               <Film size={15} strokeWidth={1.5} color="var(--text-secondary)" />
             ) : media.kind === "photo" ? (
               <ImagePlus size={15} strokeWidth={1.5} color="var(--text-secondary)" />
@@ -202,7 +242,7 @@ export function MediaSidebar({
           </div>
           <span className="media-meta-dims">
             {media.width}×{media.height}
-            {media.durationSec ? ` · ${media.durationSec.toFixed(1)}s` : ""}
+            {media.durationSec && !media.isWebcam ? ` · ${media.durationSec.toFixed(1)}s` : ""}
           </span>
         </div>
       </section>
@@ -233,8 +273,100 @@ export function MediaSidebar({
       <section className="panel-section">
         <div className="section-header">
           <h2 className="section-title">Preset gaya</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <button
+              type="button"
+              className="text-action"
+              title="Simpan pengaturan saat ini sebagai preset"
+              aria-label="Simpan preset kustom"
+              onClick={() => setSavingPreset((s) => !s)}
+            >
+              <Plus size={13} strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              className="text-action"
+              title="Impor preset JSON"
+              aria-label="Impor preset JSON"
+              onClick={() => importJsonRef.current?.click()}
+            >
+              <FolderUp size={13} strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              className="text-action"
+              title="Ekspor pengaturan sebagai JSON"
+              aria-label="Ekspor preset JSON"
+              onClick={onExportPresetsJson}
+            >
+              <FolderDown size={13} strokeWidth={1.5} />
+            </button>
+            <input
+              ref={importJsonRef}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void f.text().then(onImportPresetsJson);
+                e.target.value = "";
+              }}
+            />
+          </div>
         </div>
+
+        {savingPreset && (
+          <div className="preset-save-row">
+            <input
+              type="text"
+              className="ctrl-input"
+              placeholder="Nama preset…"
+              value={newPresetName}
+              maxLength={40}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submitPreset();
+                if (e.key === "Escape") setSavingPreset(false);
+              }}
+            />
+            <button type="button" className="btn btn-sm btn-primary" onClick={submitPreset}>
+              Simpan
+            </button>
+          </div>
+        )}
+
         <div className="preset-list">
+          {customPresets.map((cp) => {
+            const active = activePresetId === cp.id;
+            return (
+              <div key={cp.id} className="preset-item-wrap">
+                <button
+                  type="button"
+                  className="preset-row"
+                  data-active={active}
+                  onClick={() => onApplyCustomPreset(cp)}
+                >
+                  <span className="preset-glyph" aria-hidden="true">
+                    <Bookmark size={12} strokeWidth={1.5} />
+                  </span>
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <span className="preset-label">{cp.name}</span>
+                    <span className="preset-desc">Preset tersimpan · {cp.config.mode}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="preset-del-btn"
+                  title="Hapus preset"
+                  aria-label={`Hapus preset ${cp.name}`}
+                  onClick={() => onDeleteCustomPreset(cp.id)}
+                >
+                  <Trash2 size={12} strokeWidth={1.5} />
+                </button>
+              </div>
+            );
+          })}
+
           {STUDIO_PRESETS.map((p) => {
             const active = activePresetId === p.id;
             return (

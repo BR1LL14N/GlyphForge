@@ -20,7 +20,7 @@
 
 ---
 
-## Visual Modes Showcase
+## Visual Modes & Interface Showcase
 
 <table>
   <tr>
@@ -29,8 +29,18 @@
       <p align="center"><sub><strong>Monochrome B&amp;W ASCII</strong> — High-contrast grayscale dense terminal characters</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/glyphforge-3d.png" alt="Procedural 3D SDF Donut Raymarcher" />
-      <p align="center"><sub><strong>3D Shader (SDF Raymarcher)</strong> — Real-time procedural 3D ASCII running on GPU</sub></p>
+      <img src="./docs/screenshots/glyphforge-3d.png" alt="Procedural 3D SDF Donut Raymarcher and Custom Presets" />
+      <p align="center"><sub><strong>3D Shader (SDF Raymarcher)</strong> — GPU raymarcher with direct canvas orbit &amp; custom presets</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/glyphforge-export.png" alt="Multi-Format Export Modal" />
+      <p align="center"><sub><strong>Deterministic Export</strong> — Frame-accurate MP4, GIF, PNG, TXT &amp; 24-bit ANSI output</sub></p>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/glyphforge-mobile.png" alt="Responsive Mobile Docked Layout" width="230" />
+      <p align="center"><sub><strong>Responsive Workbench (&le; 880px)</strong> — Docked live preview above tabbed studio controls</sub></p>
     </td>
   </tr>
 </table>
@@ -50,12 +60,14 @@
 
 ## Key Features
 
-- **WebGL2 GPU Pipeline + Canvas2D Fallback:** Uploads photo/video frames directly via `texImage2D` with mipmap filtering and executes all four shaders + multi-tap bloom + split-screen comparison directly on the GPU (`preserveDrawingBuffer: true` for instant snapshots and stream capture).
-- **GPU Split-Screen Compare:** Interactive divider revealing original source footage beside the live ASCII render with zero Canvas2D overhead.
+- **WebGL2 GPU Pipeline + Canvas2D Fallback:** Uploads photo/video/webcam frames directly via `texImage2D` with mipmap filtering and executes all four shaders + multi-tap bloom + split-screen comparison directly on the GPU (`preserveDrawingBuffer: true` for instant snapshots and stream capture).
+- **Direct Canvas Interaction:** Drag directly on the canvas to orbit **3D Shader** camera angles (`yaw` / `pitch`), drag the **`ASLI | ASCII` split divider** live, and switch viewport magnification (`Fit`, `100%`, `200%`) with pointer panning.
+- **Live Webcam Input:** Toggle browser webcam (`getUserMedia`) directly into any of the 4 WebGL2 shaders at full refresh rate.
+- **Custom Presets & Session Memory:** Automatically persists workspace settings to `localStorage`, supports saving/deleting custom presets, and imports/exports `.json` preset bundles.
 - **One-Click Monochrome (`ASCII Hitam Putih`) & Presets:** Curated workspace presets including high-contrast grayscale B&W ASCII, LED Dot-Matrix, Terminal TrueColor, Blueprint Line-Art, and 3D Shader Relief.
-- **Clipboard & Multi-Format Export:**
+- **Clipboard & Deterministic Multi-Format Export:**
   - **Browser-native:** `.png` frame snapshot, plain `.txt`, 24-bit `.ans` terminal sequences, clipboard copy, and `.webm` capture.
-  - **Optional FFmpeg Bridge:** `.mp4` (H.264 with optional original audio muxing) and palette-optimized animated `.gif`, plus automatic transcoding of exotic containers/codecs (`.mkv`, `.avi`, HEVC) into browser-playable H.264.
+  - **Optional FFmpeg Bridge:** Deterministic frame-by-frame encoding (`/api/export/frames`) for drop-free constant-FPS `.mp4` (with optional original audio muxing) and palette-optimized animated `.gif`, plus automatic transcoding of exotic containers/codecs (`.mkv`, `.avi`, HEVC) into browser-playable H.264.
 
 ---
 
@@ -63,12 +75,14 @@
 
 ```text
 GlyphForge/
+├── .github/workflows/
+│   └── ci.yml                      # Automated frontend & backend CI pipeline
 ├── docs/
 │   └── screenshots/                # UI showcase screenshots for documentation
 ├── public/
 │   └── glyphforge-icon.png         # 512×512 project icon & browser favicon
 ├── server/
-│   ├── app.py                      # FastAPI + FFmpeg bridge (/api/health, /api/export/video, /api/transcode-input)
+│   ├── app.py                      # FastAPI + FFmpeg bridge (/api/health, /api/export/video, /api/export/frames, /api/transcode-input)
 │   └── test_server.py              # Backend unit tests (FastAPI TestClient)
 ├── src/
 │   ├── engine/
@@ -80,7 +94,8 @@ GlyphForge/
 │   │   ├── sdf3d.ts                # CPU Mode 4 relief shader & 3D SDF raymarcher
 │   │   ├── canvasText.ts           # Glyph alpha-atlas Canvas2D fallback renderer
 │   │   ├── webglRenderer.ts        # Primary WebGL2 GPU shader renderer & glyph atlas
-│   │   └── engine.test.ts          # Vitest engine unit suite
+│   │   ├── storage.ts              # LocalStorage persistence & JSON preset import/export
+│   │   └── engine.test.ts          # Vitest engine & storage unit suite
 │   ├── components/
 │   │   ├── MediaSidebar.tsx        # Media dropzone, Ctrl+V paste, procedural 3D & presets
 │   │   ├── PreviewStage.tsx        # Viewport HUD, GPU split-compare slider & video transport

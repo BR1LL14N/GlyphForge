@@ -14,9 +14,11 @@ export function ExportDialog({
   open,
   onClose,
   sourceKind,
+  isWebcam = false,
   hasTextOutput,
   backendOk,
   exportingMsg,
+  onCancelExport,
   onExportPng,
   onExportText,
   onExportAnsi,
@@ -25,9 +27,11 @@ export function ExportDialog({
   open: boolean;
   onClose: () => void;
   sourceKind: SourceKind;
+  isWebcam?: boolean;
   hasTextOutput: boolean;
   backendOk: boolean;
   exportingMsg: string | null;
+  onCancelExport?: () => void;
   onExportPng: () => void;
   onExportText: () => void;
   onExportAnsi: () => void;
@@ -142,10 +146,10 @@ export function ExportDialog({
               </label>
             </div>
 
-            {sourceKind === "procedural-3d" && (
+            {(sourceKind === "procedural-3d" || isWebcam) && (
               <label className="field-row">
                 <span className="field-head">
-                  <span>Durasi rekam 3D</span>
+                  <span>Durasi rekam</span>
                   <span className="field-val">{sdfDuration} dtk</span>
                 </span>
                 <input
@@ -161,7 +165,7 @@ export function ExportDialog({
               </label>
             )}
 
-            {sourceKind === "video" && videoFmt === "mp4" && backendOk && (
+            {sourceKind === "video" && !isWebcam && videoFmt === "mp4" && backendOk && (
               <label className="switch-row">
                 <span>Sertakan audio asli video</span>
                 <input
@@ -173,15 +177,23 @@ export function ExportDialog({
               </label>
             )}
 
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!!exportingMsg}
-              onClick={() => void onExportVideo({ format: videoFmt, fps: videoFps, durationSec: sdfDuration, includeAudio })}
-            >
-              <Download size={15} strokeWidth={1.75} />
-              {exportingMsg ? exportingMsg : `Simpan ${backendOk ? videoFmt.toUpperCase() : "Video"}`}
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                disabled={!!exportingMsg}
+                onClick={() => void onExportVideo({ format: videoFmt, fps: videoFps, durationSec: sdfDuration, includeAudio })}
+              >
+                <Download size={15} strokeWidth={1.75} />
+                {exportingMsg ? exportingMsg : `Simpan ${backendOk ? videoFmt.toUpperCase() : "Video"}`}
+              </button>
+              {exportingMsg && onCancelExport && (
+                <button type="button" className="btn" onClick={onCancelExport}>
+                  Batalkan
+                </button>
+              )}
+            </div>
           </div>
         )}
 

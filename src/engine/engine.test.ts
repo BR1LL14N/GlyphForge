@@ -4,6 +4,7 @@ import { renderLineArtGrid } from "./lineArt";
 import { computeGridDimensions, sampleFrame } from "./sampler";
 import { renderSdf3d } from "./sdf3d";
 import { renderTrueColorAnsi, toAnsiString } from "./trueColorAnsi";
+import { parseCustomPresetsJson, sanitizeConfig } from "./storage";
 import { DEFAULT_CONFIG, type RawFrameInput } from "./types";
 
 function makeSolidFrame(width: number, height: number, r: number, g: number, b: number): RawFrameInput {
@@ -147,5 +148,26 @@ describe("ASCII Studio Engine — Task 3: Pixel-Grid / Dot-Matrix & SDF 3D ASCII
     const torus1 = renderSdf3d(null, { ...DEFAULT_CONFIG.sdf3d, scene: "torus", autoSpin: true }, 1.2, { cols: 44, rows: 22 });
     expect(torus0.lines.join("").trim().length).toBeGreaterThan(20);
     expect(torus0.lines.join("\n")).not.toBe(torus1.lines.join("\n"));
+  });
+});
+
+describe("GlyphForge Persistence & Presets (storage)", () => {
+  it("sanitizes partial or invalid configs safely back to defaults", () => {
+    const clean = sanitizeConfig({ mode: "invalid-mode", common: { columns: 160 } });
+    expect(clean.mode).toBe(DEFAULT_CONFIG.mode);
+    expect(clean.common.columns).toBe(160);
+    expect(clean.dotMatrix.shape).toBe(DEFAULT_CONFIG.dotMatrix.shape);
+  });
+
+  it("parses both single and array JSON preset exports and rejects malformed entries", () => {
+    const raw = JSON.stringify([
+      { id: "p1", name: "Noir Contrast", config: { mode: "line-art", lineArt: { theme: "mono-bw" } } },
+      { name: "", config: {} },
+    ]);
+    const parsed = parseCustomPresetsJson(raw);
+    expect(parsed.length).toBe(1);
+    expect(parsed[0]?.name).toBe("Noir Contrast");
+    expect(parsed[0]?.config.mode).toBe("line-art");
+    expect(parsed[0]?.config.lineArt.theme).toBe("mono-bw");
   });
 });

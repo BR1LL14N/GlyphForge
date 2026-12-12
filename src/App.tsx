@@ -10,6 +10,14 @@ import { renderLineArtGrid } from "./engine/lineArt";
 import { GridBufferPool, sampleFrame } from "./engine/sampler";
 import { renderSdf3d } from "./engine/sdf3d";
 import { renderTrueColorAnsi, toAnsiString } from "./engine/trueColorAnsi";
+import {
+  loadCustomPresets,
+  loadStoredConfig,
+  parseCustomPresetsJson,
+  saveCustomPresets,
+  saveStoredConfig,
+  type CustomPreset,
+} from "./engine/storage";
 import { WebGLAsciiRenderer } from "./engine/webglRenderer";
 import {
   DEFAULT_CONFIG,
@@ -105,7 +113,9 @@ function createDemoPhotoCanvas(): HTMLCanvasElement {
 }
 
 export function App() {
-  const [config, setConfig] = useState<StudioConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<StudioConfig>(() => loadStoredConfig());
+  const [customPresets, setCustomPresets] = useState<CustomPreset[]>(() => loadCustomPresets());
+  const [mobileTab, setMobileTab] = useState<"controls" | "media">("controls");
   const [media, setMedia] = useState<MediaInfo>({
     kind: "photo",
     name: "Sunset Demo",
@@ -148,6 +158,8 @@ export function App() {
   const sourceVideoElRef = useRef<HTMLVideoElement | null>(null);
   const sourceFileRef = useRef<File | null>(null);
   const videoUrlRef = useRef<string | null>(null);
+  const webcamStreamRef = useRef<MediaStream | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
   const poolRef = useRef(new GridBufferPool());
   const cachedFrameRef = useRef<RawFrameInput | null>(null);
   const lastTextOutRef = useRef<AsciiTextOutput | null>(null);
@@ -164,6 +176,17 @@ export function App() {
   splitRef.current = splitCompare;
   splitPosRef.current = splitPos;
   playingRef.current = playing;
+
+  useEffect(() => {
+    saveStoredConfig(config);
+  }, [config]);
+
+  const stopWebcamStream = useCallback(() => {
+    if (webcamStreamRef.current) {
+      for (const track of webcamStreamRef.current.getTracks()) track.stop();
+      webcamStreamRef.current = null;
+    }
+  }, []);
 
   const syncGridDims = useCallback((cols: number, rows: number) => {
     if (gridDimsRef.current.cols !== cols || gridDimsRef.current.rows !== rows) {
@@ -333,12 +356,14 @@ export function App() {
 
   // Initialize demo photo on mount
   const loadDemoPhoto = useCallback(() => {
+    stopWebcamStream();
     if (videoUrlRef.current) {
       URL.revokeObjectURL(videoUrlRef.current);
       videoUrlRef.current = null;
     }
     if (sourceVideoElRef.current) {
       sourceVideoElRef.current.pause();
+      sourceVideoElRef.current.srcObject = null;
       sourceVideoElRef.current = null;
     }
     sourceFileRef.current = null;
@@ -352,17 +377,18 @@ export function App() {
       ...prev,
       sdf3d: { ...prev.sdf3d, scene: "relief" },
     }));
-  }, [extractSourceToRawFrame]);
+  }, [stopWebcamStream]);
 
   useEffect(() => {
     loadDemoPhoto();
     return () => {
+      stopWebcamStream();
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       webglRef.current?.dispose();
       webglRef.current = null;
       webglAttemptedRef.current = false;
     };
-  }, [loadDemoPhoto]);
+  }, [loadDemoPhoto, stopWebcamStream]);
 
   // Real-time RAF loop
   useEffect(() => {
@@ -428,12 +454,14 @@ export function App() {
         return;
       }
 
+      stopWebcamStream();
       if (videoUrlRef.current) {
         URL.revokeObjectURL(videoUrlRef.current);
         videoUrlRef.current = null;
       }
       if (sourceVideoElRef.current) {
         sourceVideoElRef.current.pause();
+        sourceVideoElRef.current.srcObject = null;
         sourceVideoElRef.current = null;
       }
 
@@ -531,8 +559,72 @@ export function App() {
         setLoadingMsg(null);
       }
     },
-    [backendOk, extractSourceToRawFrame, loop, muted],
+    [backendOk, extractSourceToRawFrame, loop, muted, stopWebcamStream],
   );
+
+  const handleToggleWebcam = useCallback(async () => {
+    if (media.isWebcam) {
+      triggerStagePulse();
+      loadDemoPhoto();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatusNote("Browser ini tidak mendukung akses kamera.");
+      return;
+    }
+    setStatusNote(null);
+    setLoadingMsg("Membuka kamera…");
+    try {
+      stopWebcamStream();
+      if (videoUrlRef.current) {
+        URL.revokeObjectURL(videoUrlRef.current);
+        videoUrlRef.current = null;
+      }
+      if (sourceVideoElRef.current) {
+        sourceVideoElRef.current.pause();
+        sourceVideoElRef.current.srcObject = null;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      webcamStreamRef.current = stream;
+
+      const vid = document.createElement("video");
+      vid.playsInline = true;
+      vid.muted = true;
+      vid.srcObject = stream;
+      await new Promise<void>((resolve, reject) => {
+        vid.onloadedmetadata = () => resolve();
+        vid.onerror = () => reject(new Error("Gagal menginisialisasi stream kamera."));
+      });
+      await vid.play();
+
+      sourceFileRef.current = null;
+      sourceImageRef.current = null;
+      sourceVideoElRef.current = vid;
+      cachedFrameRef.current = null;
+      triggerStagePulse();
+      setMedia({
+        kind: "video",
+        name: "Kamera Live",
+        width: vid.videoWidth || 1280,
+        height: vid.videoHeight || 720,
+        isWebcam: true,
+      });
+      setCurrentTime(0);
+      setPlaying(true);
+      setConfig((prev) => ({
+        ...prev,
+        sdf3d: { ...prev.sdf3d, scene: "relief" },
+      }));
+    } catch (err) {
+      stopWebcamStream();
+      setStatusNote((err as Error).message || "Izin kamera ditolak atau tidak ditemukan.");
+    } finally {
+      setLoadingMsg(null);
+    }
+  }, [loadDemoPhoto, media.isWebcam, stopWebcamStream, triggerStagePulse]);
 
   // Support Ctrl+V paste images from clipboard
   useEffect(() => {
@@ -573,7 +665,12 @@ export function App() {
   };
 
   const switchTo3dScene = (scene: Exclude<SdfSceneKind, "relief">) => {
-    if (sourceVideoElRef.current) sourceVideoElRef.current.pause();
+    stopWebcamStream();
+    if (sourceVideoElRef.current) {
+      sourceVideoElRef.current.pause();
+      sourceVideoElRef.current.srcObject = null;
+      sourceVideoElRef.current = null;
+    }
     setActivePresetId(null);
     triggerStagePulse();
     setMedia({ kind: "procedural-3d", name: SCENE_NAMES[scene], width: 640, height: 480 });
@@ -584,6 +681,73 @@ export function App() {
       common: { ...prev.common, cellAspect: 0.52 },
       sdf3d: { ...prev.sdf3d, scene, autoSpin: true },
     }));
+  };
+
+  const handleOrbitDelta = useCallback((dYaw: number, dPitch: number) => {
+    setActivePresetId(null);
+    setConfig((prev) => {
+      let nextYaw = prev.sdf3d.yawDeg + dYaw;
+      if (nextYaw > 180) nextYaw -= 360;
+      if (nextYaw < -180) nextYaw += 360;
+      const nextPitch = Math.max(-85, Math.min(85, prev.sdf3d.pitchDeg + dPitch));
+      return {
+        ...prev,
+        sdf3d: {
+          ...prev.sdf3d,
+          autoSpin: false,
+          yawDeg: Math.round(nextYaw),
+          pitchDeg: Math.round(nextPitch),
+        },
+      };
+    });
+  }, []);
+
+  const handleSaveCustomPreset = (name: string) => {
+    const newItem: CustomPreset = {
+      id: `custom-${Date.now()}`,
+      name,
+      config: structuredClone(config),
+    };
+    const next = [newItem, ...customPresets];
+    setCustomPresets(next);
+    saveCustomPresets(next);
+    setActivePresetId(newItem.id);
+  };
+
+  const handleDeleteCustomPreset = (id: string) => {
+    const next = customPresets.filter((p) => p.id !== id);
+    setCustomPresets(next);
+    saveCustomPresets(next);
+    if (activePresetId === id) setActivePresetId(null);
+  };
+
+  const handleImportPresetsJson = (jsonText: string) => {
+    try {
+      const imported = parseCustomPresetsJson(jsonText);
+      if (imported.length === 0) {
+        setStatusNote("File JSON tidak berisi preset yang valid.");
+        return;
+      }
+      const next = [...imported, ...customPresets];
+      setCustomPresets(next);
+      saveCustomPresets(next);
+      setActivePresetId(imported[0]!.id);
+      triggerStagePulse();
+      setConfig(structuredClone(imported[0]!.config));
+    } catch {
+      setStatusNote("Gagal membaca file JSON preset.");
+    }
+  };
+
+  const handleExportPresetsJson = () => {
+    const payload =
+      customPresets.length > 0
+        ? customPresets
+        : [{ id: "current", name: `GlyphForge ${config.mode}`, config }];
+    downloadBlob(
+      new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" }),
+      "glyphforge-presets.json",
+    );
   };
 
   const handleResetCommon = () => {
@@ -654,16 +818,92 @@ export function App() {
   }) => {
     const canvas = outputCanvasRef.current;
     if (!canvas) return;
-    if (typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
-      setStatusNote("Browser tidak mendukung perekaman Canvas MediaRecorder.");
-      return;
-    }
 
     const vid = sourceVideoElRef.current;
     const wasPlaying = playing;
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
 
-    setExportingMsg("Merekam frame ASCII…");
     try {
+      // Deterministic frame-by-frame export when FFmpeg backend is connected (non-webcam)
+      if (backendOk && !media.isWebcam) {
+        if (media.kind === "video" && vid) vid.pause();
+        setPlaying(false);
+
+        const totalDuration =
+          media.kind === "video" && vid && Number.isFinite(vid.duration) && vid.duration > 0
+            ? vid.duration
+            : durationSec;
+        const totalFrames = Math.max(6, Math.min(720, Math.round(totalDuration * targetFps)));
+
+        const fd = new FormData();
+        for (let i = 0; i < totalFrames; i++) {
+          if (controller.signal.aborted) throw new DOMException("Ekspor dibatalkan", "AbortError");
+          const t = i / targetFps;
+
+          if (media.kind === "video" && vid) {
+            vid.currentTime = Math.min(Math.max(0, (vid.duration || totalDuration) - 0.01), t);
+            await new Promise<void>((res) => {
+              const timer = window.setTimeout(res, 300);
+              vid.addEventListener(
+                "seeked",
+                () => {
+                  window.clearTimeout(timer);
+                  res();
+                },
+                { once: true },
+              );
+            });
+          }
+
+          renderOnce(t);
+          const jpgBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Gagal mengambil frame kanvas."))),
+              "image/jpeg",
+              0.92,
+            );
+          });
+          fd.append("frames", jpgBlob, `frame_${String(i).padStart(5, "0")}.jpg`);
+
+          if (i % 4 === 0 || i === totalFrames - 1) {
+            setExportingMsg(`Merender frame ${i + 1}/${totalFrames}…`);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        if (controller.signal.aborted) throw new DOMException("Ekspor dibatalkan", "AbortError");
+        if (media.kind === "video" && sourceFileRef.current) {
+          fd.append("source_video", sourceFileRef.current, sourceFileRef.current.name);
+        }
+        fd.append("format", format);
+        fd.append("fps", String(targetFps));
+        fd.append("include_audio", String(includeAudio && media.kind === "video"));
+
+        setExportingMsg(`Menyusun ${format.toUpperCase()}…`);
+        const resp = await fetch("/api/export/frames", {
+          method: "POST",
+          body: fd,
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(errText || "Ekspor video gagal.");
+        }
+        const finalBlob = await resp.blob();
+        downloadBlob(finalBlob, `glyphforge-${config.mode}.${format}`);
+        setExportingMsg(null);
+        setExportOpen(false);
+        return;
+      }
+
+      // Real-time fallback for browser-only / live webcam export
+      if (typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+        setStatusNote("Browser tidak mendukung perekaman kanvas.");
+        return;
+      }
+
+      setExportingMsg("Merekam video…");
       const stream = canvas.captureStream(targetFps);
       const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
         ? "video/webm;codecs=vp9"
@@ -678,7 +918,7 @@ export function App() {
         recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
       });
 
-      if (media.kind === "video" && vid) {
+      if (media.kind === "video" && !media.isWebcam && vid) {
         vid.pause();
         vid.loop = false;
         vid.currentTime = 0;
@@ -690,6 +930,11 @@ export function App() {
         recorder.start(100);
         await vid.play();
         await new Promise<void>((res) => {
+          const abortHandler = () => {
+            vid.pause();
+            res();
+          };
+          controller.signal.addEventListener("abort", abortHandler, { once: true });
           vid.onended = () => res();
         });
         recorder.stop();
@@ -697,40 +942,59 @@ export function App() {
       } else {
         setPlaying(true);
         recorder.start(100);
-        await new Promise((r) => setTimeout(r, durationSec * 1000));
+        await new Promise<void>((r) => {
+          const timer = window.setTimeout(r, durationSec * 1000);
+          controller.signal.addEventListener(
+            "abort",
+            () => {
+              window.clearTimeout(timer);
+              r();
+            },
+            { once: true },
+          );
+        });
         recorder.stop();
       }
 
       const webmBlob = await stopped;
-      if (!backendOk) {
-        downloadBlob(webmBlob, `ascii-${config.mode}.webm`);
+      if (controller.signal.aborted) {
         setExportingMsg(null);
         return;
       }
 
-      setExportingMsg(`Mengonversi ke ${format.toUpperCase()} via FFmpeg…`);
+      if (!backendOk) {
+        downloadBlob(webmBlob, `glyphforge-${config.mode}.webm`);
+        setExportingMsg(null);
+        return;
+      }
+
+      setExportingMsg(`Menyusun ${format.toUpperCase()}…`);
       const fd = new FormData();
       fd.append("rendered_video", webmBlob, "canvas.webm");
-      if (media.kind === "video" && sourceFileRef.current) {
-        fd.append("source_video", sourceFileRef.current, sourceFileRef.current.name);
-      }
       fd.append("format", format);
       fd.append("fps", String(targetFps));
-      fd.append("include_audio", String(includeAudio && media.kind === "video"));
+      fd.append("include_audio", "false");
 
-      const resp = await fetch("/api/export/video", { method: "POST", body: fd });
+      const resp = await fetch("/api/export/video", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal,
+      });
       if (!resp.ok) {
         const errText = await resp.text();
         throw new Error(errText || "Ekspor video gagal.");
       }
       const finalBlob = await resp.blob();
-      downloadBlob(finalBlob, `ascii-${config.mode}.${format}`);
+      downloadBlob(finalBlob, `glyphforge-${config.mode}.${format}`);
       setExportingMsg(null);
       setExportOpen(false);
     } catch (err) {
-      setStatusNote((err as Error).message);
+      if ((err as Error).name !== "AbortError") {
+        setStatusNote((err as Error).message);
+      }
       setExportingMsg(null);
     } finally {
+      exportAbortRef.current = null;
       setPlaying(wasPlaying);
     }
   };
@@ -786,13 +1050,39 @@ export function App() {
         </div>
       </header>
 
-      <div className="workspace">
+      <div className="workspace" data-mobile-tab={mobileTab}>
+        <div className="mobile-tabs" role="tablist" aria-label="Panel kerja">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "controls"}
+            data-active={mobileTab === "controls"}
+            className="mobile-tab-btn"
+            onClick={() => setMobileTab("controls")}
+          >
+            Gaya &amp; Parameter
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "media"}
+            data-active={mobileTab === "media"}
+            className="mobile-tab-btn"
+            onClick={() => setMobileTab("media")}
+          >
+            Sumber &amp; Preset
+          </button>
+        </div>
+
         <MediaSidebar
           media={media}
           config={config}
           activePresetId={activePresetId}
+          customPresets={customPresets}
+          webcamActive={Boolean(media.isWebcam)}
           loadingMsg={loadingMsg}
           onPickFiles={(f) => void loadFiles(f)}
+          onToggleWebcam={() => void handleToggleWebcam()}
           onSwitchTo3dScene={switchTo3dScene}
           onGenerateDemoPhoto={() => {
             triggerStagePulse();
@@ -803,17 +1093,29 @@ export function App() {
             triggerStagePulse();
             setConfig((prev) => preset.apply(prev));
           }}
+          onApplyCustomPreset={(preset: CustomPreset) => {
+            setActivePresetId(preset.id);
+            triggerStagePulse();
+            setConfig(structuredClone(preset.config));
+          }}
+          onSaveCustomPreset={handleSaveCustomPreset}
+          onDeleteCustomPreset={handleDeleteCustomPreset}
+          onImportPresetsJson={handleImportPresetsJson}
+          onExportPresetsJson={handleExportPresetsJson}
         />
 
         <PreviewStage
           outputCanvasRef={outputCanvasRef}
           compareCanvasRef={compareCanvasRef}
           sourceKind={media.kind}
+          isWebcam={Boolean(media.isWebcam)}
+          is3dOrbitActive={config.mode === "sdf-3d"}
           splitCompare={splitCompare}
           splitPos={splitPos}
           stagePulse={stagePulse}
           onToggleSplit={() => setSplitCompare((s) => !s)}
           onChangeSplitPos={setSplitPos}
+          onOrbitDelta={handleOrbitDelta}
           playing={playing}
           loop={loop}
           muted={muted}
@@ -872,9 +1174,11 @@ export function App() {
           if (!exportingMsg) setExportOpen(false);
         }}
         sourceKind={media.kind}
+        isWebcam={Boolean(media.isWebcam)}
         hasTextOutput={hasTextGrid}
         backendOk={backendOk}
         exportingMsg={exportingMsg}
+        onCancelExport={() => exportAbortRef.current?.abort()}
         onExportPng={handleExportPng}
         onExportText={handleExportText}
         onExportAnsi={handleExportAnsi}
