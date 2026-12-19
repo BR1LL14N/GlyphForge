@@ -28,6 +28,7 @@ export function PreviewStage({
   onChangeSplitPos,
   onOrbitDelta,
   playing,
+  isAnimating = true,
   loop,
   muted,
   currentTime,
@@ -51,6 +52,7 @@ export function PreviewStage({
   onChangeSplitPos: (v: number) => void;
   onOrbitDelta?: (deltaYawDeg: number, deltaPitchDeg: number) => void;
   playing: boolean;
+  isAnimating?: boolean;
   loop: boolean;
   muted: boolean;
   currentTime: number;
@@ -154,7 +156,13 @@ export function PreviewStage({
       <div className="stage-toolbar">
         <div className="telemetry-strip">
           <span>
-            <span className="telemetry-value">{fps.toFixed(0)}</span> fps
+            {isAnimating ? (
+              <>
+                <span className="telemetry-value">{fps.toFixed(0)}</span> fps
+              </>
+            ) : (
+              <span className="telemetry-value">{showTimeline ? "Jeda" : "Statis"}</span>
+            )}
           </span>
           <span className="v-divider" />
           <span>

@@ -1,8 +1,9 @@
-import { Download, FileCode2, FileText, Image, X } from "lucide-react";
+import { Download, FileCode2, FileImage, FileText, Image, Volume2, VolumeX, X } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { SourceKind } from "../engine/types";
 
 export type VideoExportFormat = "mp4" | "gif";
+export type ExportScale = 1 | 2;
 
 function progressStyle(value: number, min: number, max: number): CSSProperties {
   const span = Math.max(1e-6, max - min);
@@ -17,9 +18,10 @@ export function ExportDialog({
   isWebcam = false,
   hasTextOutput,
   backendOk,
+  baseCanvasSize,
   exportingMsg,
   onCancelExport,
-  onExportPng,
+  onExportImage,
   onExportText,
   onExportAnsi,
   onExportVideo,
@@ -30,14 +32,22 @@ export function ExportDialog({
   isWebcam?: boolean;
   hasTextOutput: boolean;
   backendOk: boolean;
+  baseCanvasSize: { width: number; height: number };
   exportingMsg: string | null;
   onCancelExport?: () => void;
-  onExportPng: () => void;
+  onExportImage: (format: "png" | "jpg", scale: ExportScale) => void;
   onExportText: () => void;
   onExportAnsi: () => void;
-  onExportVideo: (opts: { format: VideoExportFormat; fps: number; durationSec: number; includeAudio: boolean }) => Promise<void>;
+  onExportVideo: (opts: {
+    format: VideoExportFormat;
+    fps: number;
+    durationSec: number;
+    includeAudio: boolean;
+    scale: ExportScale;
+  }) => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [scale, setScale] = useState<ExportScale>(1);
   const [videoFmt, setVideoFmt] = useState<VideoExportFormat>("mp4");
   const [videoFps, setVideoFps] = useState(24);
   const [sdfDuration, setSdfDuration] = useState(5);
@@ -77,6 +87,11 @@ export function ExportDialog({
   }, []);
 
   const canExportMotion = sourceKind === "video" || sourceKind === "procedural-3d";
+  const rawW = Math.max(1, baseCanvasSize.width) * scale;
+  const rawH = Math.max(1, baseCanvasSize.height) * scale;
+  const capRatio = Math.max(rawW, rawH) > 3840 ? 3840 / Math.max(rawW, rawH) : 1;
+  const estW = Math.round(rawW * capRatio);
+  const estH = Math.round(rawH * capRatio);
 
   return (
     <dialog
@@ -99,12 +114,45 @@ export function ExportDialog({
       </div>
 
       <div className="dialog-body">
+        <div className="export-scale-bar">
+          <div className="section-header">
+            <h2 className="section-title">Resolusi output</h2>
+            <span className="field-val mono-num">
+              {estW} × {estH} px
+            </span>
+          </div>
+          <div className="export-seg-group" role="group" aria-label="Skala resolusi ekspor">
+            <button
+              type="button"
+              className="export-seg-btn"
+              data-active={scale === 1}
+              disabled={!!exportingMsg}
+              onClick={() => setScale(1)}
+            >
+              1× Standar
+            </button>
+            <button
+              type="button"
+              className="export-seg-btn"
+              data-active={scale === 2}
+              disabled={!!exportingMsg}
+              onClick={() => setScale(2)}
+            >
+              2× HD / 4K
+            </button>
+          </div>
+        </div>
+
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <h2 className="section-title">Gambar &amp; teks</h2>
-          <div style={{ display: "grid", gridTemplateColumns: hasTextOutput ? "1fr 1fr 1fr" : "1fr", gap: 8 }}>
-            <button type="button" className="btn" disabled={!!exportingMsg} onClick={onExportPng}>
+          <div className="export-btn-grid" data-cols={hasTextOutput ? "2" : "2"}>
+            <button type="button" className="btn" disabled={!!exportingMsg} onClick={() => onExportImage("png", scale)}>
               <Image size={15} strokeWidth={1.5} />
               Gambar .PNG
+            </button>
+            <button type="button" className="btn" disabled={!!exportingMsg} onClick={() => onExportImage("jpg", scale)}>
+              <FileImage size={15} strokeWidth={1.5} />
+              Gambar .JPG
             </button>
             {hasTextOutput && (
               <>
@@ -166,15 +214,31 @@ export function ExportDialog({
             )}
 
             {sourceKind === "video" && !isWebcam && videoFmt === "mp4" && backendOk && (
-              <label className="switch-row">
-                <span>Sertakan audio asli video</span>
-                <input
-                  type="checkbox"
-                  className="switch-input"
-                  checked={includeAudio}
-                  onChange={(e) => setIncludeAudio(e.target.checked)}
-                />
-              </label>
+              <div className="field-row">
+                <span className="field-head">Audio video</span>
+                <div className="export-seg-group" role="group" aria-label="Pengaturan audio video">
+                  <button
+                    type="button"
+                    className="export-seg-btn"
+                    data-active={includeAudio}
+                    disabled={!!exportingMsg}
+                    onClick={() => setIncludeAudio(true)}
+                  >
+                    <Volume2 size={13} strokeWidth={1.6} />
+                    Dengan audio
+                  </button>
+                  <button
+                    type="button"
+                    className="export-seg-btn"
+                    data-active={!includeAudio}
+                    disabled={!!exportingMsg}
+                    onClick={() => setIncludeAudio(false)}
+                  >
+                    <VolumeX size={13} strokeWidth={1.6} />
+                    Tanpa audio
+                  </button>
+                </div>
+              </div>
             )}
 
             <div style={{ display: "flex", gap: 8 }}>
@@ -183,10 +247,18 @@ export function ExportDialog({
                 className="btn btn-primary"
                 style={{ flex: 1 }}
                 disabled={!!exportingMsg}
-                onClick={() => void onExportVideo({ format: videoFmt, fps: videoFps, durationSec: sdfDuration, includeAudio })}
+                onClick={() =>
+                  void onExportVideo({
+                    format: videoFmt,
+                    fps: videoFps,
+                    durationSec: sdfDuration,
+                    includeAudio,
+                    scale,
+                  })
+                }
               >
                 <Download size={15} strokeWidth={1.75} />
-                {exportingMsg ? exportingMsg : `Simpan ${backendOk ? videoFmt.toUpperCase() : "Video"}`}
+                {exportingMsg ? exportingMsg : `Simpan ${backendOk ? videoFmt.toUpperCase() : "Video"} (${scale}×)`}
               </button>
               {exportingMsg && onCancelExport && (
                 <button type="button" className="btn" onClick={onCancelExport}>

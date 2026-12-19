@@ -13,6 +13,7 @@ const VALID_MODES: ReadonlySet<RenderMode> = new Set([
   "line-art",
   "truecolor-ansi",
   "dot-matrix",
+  "beacon",
   "sdf-3d",
 ]);
 
@@ -20,7 +21,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Merge untrusted/partial config JSON safely over DEFAULT_CONFIG. */
+/** Merge untrusted/partial config JSON safely over DEFAULT_CONFIG (v1 -> v2.1 backward compatible). */
 export function sanitizeConfig(raw: unknown): StudioConfig {
   if (!isPlainObject(raw)) return structuredClone(DEFAULT_CONFIG);
   const mode = typeof raw.mode === "string" && VALID_MODES.has(raw.mode as RenderMode)
@@ -37,6 +38,10 @@ export function sanitizeConfig(raw: unknown): StudioConfig {
     dotMatrix: isPlainObject(raw.dotMatrix)
       ? { ...DEFAULT_CONFIG.dotMatrix, ...raw.dotMatrix }
       : { ...DEFAULT_CONFIG.dotMatrix },
+    beacon: isPlainObject(raw.beacon) ? { ...DEFAULT_CONFIG.beacon, ...raw.beacon } : { ...DEFAULT_CONFIG.beacon },
+    colorGrade: isPlainObject(raw.colorGrade)
+      ? { ...DEFAULT_CONFIG.colorGrade, ...raw.colorGrade }
+      : { ...DEFAULT_CONFIG.colorGrade },
     sdf3d: isPlainObject(raw.sdf3d) ? { ...DEFAULT_CONFIG.sdf3d, ...raw.sdf3d } : { ...DEFAULT_CONFIG.sdf3d },
   };
 }

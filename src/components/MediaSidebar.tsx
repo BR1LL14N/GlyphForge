@@ -1,7 +1,13 @@
 import { Bookmark, Box, Camera, Film, FolderDown, FolderUp, ImagePlus, Plus, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import type { CustomPreset } from "../engine/storage";
-import type { SdfSceneKind, SourceKind, StudioConfig } from "../engine/types";
+import {
+  DEFAULT_BEACON,
+  DEFAULT_COLOR_GRADE,
+  type SdfSceneKind,
+  type SourceKind,
+  type StudioConfig,
+} from "../engine/types";
 
 export interface MediaInfo {
   kind: SourceKind;
@@ -22,6 +28,70 @@ export interface StudioPreset {
 
 export const STUDIO_PRESETS: StudioPreset[] = [
   {
+    id: "beacon-cyan",
+    glyph: "✦◈",
+    label: "Beacon Cyan Trail",
+    desc: "Sel berpendar · Ekor cahaya · Bloom",
+    apply: (prev) => ({
+      ...prev,
+      mode: "beacon",
+      common: { ...prev.common, columns: 108, contrast: 1.25, brightness: 0, saturation: 1.15, invert: false, cellAspect: 1.0 },
+      beacon: {
+        ...DEFAULT_BEACON,
+        backdropMode: "blurred-image",
+        backdropSoftness: 8,
+        backdropOpacity: 0.4,
+        spacing: 0.12,
+        coverage: 0.76,
+        tail: 0.74,
+        glow: 0.62,
+        glowRadius: 0.9,
+        glowFade: 0.22,
+        directionDeg: 0,
+        autoDirection: false,
+        colorSource: "source",
+      },
+      colorGrade: {
+        ...DEFAULT_COLOR_GRADE,
+        tintHex: "#00E5FF",
+        tintOpacity: 0.35,
+        tintBlend: "overlay",
+      },
+    }),
+  },
+  {
+    id: "beacon-matrix",
+    glyph: "✦▓",
+    label: "Beacon Matrix Green",
+    desc: "Beacon putih · Tint hijau neon",
+    apply: (prev) => ({
+      ...prev,
+      mode: "beacon",
+      common: { ...prev.common, columns: 112, contrast: 1.3, brightness: 0, saturation: 1.0, invert: false, cellAspect: 1.0 },
+      beacon: {
+        ...DEFAULT_BEACON,
+        backdropMode: "solid",
+        backdropSoftness: 0,
+        backdropOpacity: 0,
+        spacing: 0.1,
+        coverage: 0.74,
+        tail: 0.78,
+        glow: 0.68,
+        glowRadius: 0.95,
+        glowFade: 0.2,
+        directionDeg: 0,
+        autoDirection: false,
+        colorSource: "white",
+      },
+      colorGrade: {
+        ...DEFAULT_COLOR_GRADE,
+        tintHex: "#34C759",
+        tintOpacity: 0.72,
+        tintBlend: "overlay",
+      },
+    }),
+  },
+  {
     id: "neon-dotmatrix",
     glyph: "●◉",
     label: "LED Dot-Matrix",
@@ -29,7 +99,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     apply: (prev) => ({
       ...prev,
       mode: "dot-matrix",
-      common: { ...prev.common, columns: 112, contrast: 1.18, saturation: 1.25, cellAspect: 1.0 },
+      common: { ...prev.common, columns: 112, contrast: 1.18, saturation: 1.25, invert: false, cellAspect: 1.0 },
       dotMatrix: {
         shape: "circle",
         dotScale: 0.86,
@@ -40,6 +110,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
         bloom: 0.55,
         scanlines: 0.14,
       },
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }),
   },
   {
@@ -50,8 +121,9 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     apply: (prev) => ({
       ...prev,
       mode: "truecolor-ansi",
-      common: { ...prev.common, columns: 116, contrast: 1.15, saturation: 1.2, cellAspect: 0.52 },
+      common: { ...prev.common, columns: 116, contrast: 1.15, saturation: 1.2, invert: false, cellAspect: 0.52 },
       trueColorAnsi: { ramp: "dense", colorMode: "fg-bg", bgOpacity: 0.25 },
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }),
   },
   {
@@ -62,8 +134,9 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     apply: (prev) => ({
       ...prev,
       mode: "truecolor-ansi",
-      common: { ...prev.common, columns: 116, contrast: 1.25, saturation: 0, cellAspect: 0.52 },
+      common: { ...prev.common, columns: 116, contrast: 1.25, saturation: 0, invert: false, cellAspect: 0.52 },
       trueColorAnsi: { ramp: "dense", colorMode: "mono-bw", bgOpacity: 0 },
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }),
   },
   {
@@ -74,8 +147,9 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     apply: (prev) => ({
       ...prev,
       mode: "line-art",
-      common: { ...prev.common, columns: 120, contrast: 1.25, cellAspect: 0.52 },
+      common: { ...prev.common, columns: 120, contrast: 1.25, invert: false, cellAspect: 0.52 },
       lineArt: { edgeThreshold: 0.16, detailFill: 0.06, glyphStyle: "unicode", theme: "blueprint" },
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }),
   },
   {
@@ -86,7 +160,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
     apply: (prev) => ({
       ...prev,
       mode: "sdf-3d",
-      common: { ...prev.common, columns: 100, contrast: 1.2, cellAspect: 0.52 },
+      common: { ...prev.common, columns: 100, contrast: 1.2, invert: false, cellAspect: 0.52 },
       sdf3d: {
         ...prev.sdf3d,
         scene: prev.sdf3d.scene === "relief" ? "relief" : "torus",
@@ -95,6 +169,7 @@ export const STUDIO_PRESETS: StudioPreset[] = [
         specular: 0.8,
         ramp: "donut",
       },
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }),
   },
 ];

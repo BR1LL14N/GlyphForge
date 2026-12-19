@@ -1,4 +1,4 @@
-export type RenderMode = "line-art" | "truecolor-ansi" | "dot-matrix" | "sdf-3d";
+export type RenderMode = "line-art" | "truecolor-ansi" | "dot-matrix" | "beacon" | "sdf-3d";
 
 export type SourceKind = "photo" | "video" | "procedural-3d";
 
@@ -42,6 +42,56 @@ export interface DotMatrixSettings {
   scanlines: number; // 0..0.6
 }
 
+export type BeaconBackdropMode = "solid" | "blurred-image";
+export type BeaconColorSource = "source" | "white";
+
+export interface BeaconSettings {
+  backdropMode: BeaconBackdropMode;
+  backdropSoftness: number; // 0..24 px
+  backdropOpacity: number; // 0..1
+  spacing: number; // 0..0.45 gap between cells
+  coverage: number; // 0.1..1.0 luminance gate (lower = cleaner dark background)
+  tail: number; // 0..1.0 directional light smear length
+  glow: number; // 0..1.5 bloom intensity
+  glowRadius: number; // 0.2..2.0 bloom spread radius
+  glowFade: number; // 0.05..0.95 light decay steepness
+  directionDeg: number; // 0..360 light trail angle
+  autoDirection: boolean; // derive angle from local luminance gradient
+  colorSource: BeaconColorSource;
+}
+
+export type ColorFilterPreset =
+  | "none"
+  | "bw"
+  | "sepia"
+  | "warm"
+  | "cool"
+  | "vintage"
+  | "fade"
+  | "cyber"
+  | "matrix";
+
+export type TintBlendMode = "overlay" | "screen" | "multiply" | "color";
+
+export type GradientMapPreset =
+  | "none"
+  | "cyber-cyan"
+  | "neon-violet"
+  | "matrix-emerald"
+  | "amber-fire"
+  | "mono-silver";
+
+export interface ColorGradeSettings {
+  preset: ColorFilterPreset;
+  tintHex: string; // #RRGGBB
+  tintOpacity: number; // 0..1
+  tintBlend: TintBlendMode;
+  vibrance: number; // -1..1
+  hueDeg: number; // -180..180
+  gradientMap: GradientMapPreset;
+  grayscale: number; // 0..1
+}
+
 export type SdfSceneKind = "relief" | "torus" | "metaballs" | "cube" | "terrain";
 
 export interface Sdf3dSettings {
@@ -63,6 +113,8 @@ export interface StudioConfig {
   lineArt: LineArtSettings;
   trueColorAnsi: TrueColorAnsiSettings;
   dotMatrix: DotMatrixSettings;
+  beacon: BeaconSettings;
+  colorGrade: ColorGradeSettings;
   sdf3d: Sdf3dSettings;
 }
 
@@ -97,6 +149,32 @@ export interface RawFrameInput {
   rgba: Uint8ClampedArray;
 }
 
+export const DEFAULT_COLOR_GRADE: ColorGradeSettings = {
+  preset: "none",
+  tintHex: "#00E5FF",
+  tintOpacity: 0,
+  tintBlend: "overlay",
+  vibrance: 0,
+  hueDeg: 0,
+  gradientMap: "none",
+  grayscale: 0,
+};
+
+export const DEFAULT_BEACON: BeaconSettings = {
+  backdropMode: "blurred-image",
+  backdropSoftness: 8,
+  backdropOpacity: 0.45,
+  spacing: 0.12,
+  coverage: 0.78,
+  tail: 0.74,
+  glow: 0.55,
+  glowRadius: 0.85,
+  glowFade: 0.25,
+  directionDeg: 0,
+  autoDirection: false,
+  colorSource: "source",
+};
+
 export const DEFAULT_CONFIG: StudioConfig = {
   mode: "dot-matrix",
   common: {
@@ -130,6 +208,8 @@ export const DEFAULT_CONFIG: StudioConfig = {
     bloom: 0.45,
     scanlines: 0.12,
   },
+  beacon: { ...DEFAULT_BEACON },
+  colorGrade: { ...DEFAULT_COLOR_GRADE },
   sdf3d: {
     scene: "relief",
     autoSpin: true,

@@ -1321,3 +1321,278 @@ dialog.export-dialog[open]::backdrop {
   flex-direction: column;
   gap: 12px;
 }
+
+
+/* ============================================================================
+ * GlyphForge v2.1 — Inspector Tabs, Beacon AngleDial, Color Grading & Export
+ * ============================================================================ */
+
+.inspector-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-bar);
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+.inspector-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.inspector-tab-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.inspector-tab-btn[data-active="true"] {
+  background: var(--bg-active);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.inspector-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Balance 5th mode card cleanly across full row */
+.mode-grid .mode-option:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* Interactive Circular Angle Dial (Beacon Direction) */
+.dial-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.dial-row[data-disabled="true"] {
+  opacity: 0.45;
+}
+
+.dial-label {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.dial-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.angle-dial {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline-strong);
+  background: radial-gradient(circle at 50% 50%, var(--bg-surface), var(--bg-well));
+  cursor: grab;
+  touch-action: none;
+  flex-shrink: 0;
+  transition: border-color 140ms var(--ease);
+}
+
+.angle-dial:hover {
+  border-color: var(--accent-border);
+}
+
+.angle-dial:active {
+  cursor: grabbing;
+  border-color: var(--accent);
+}
+
+.angle-dial-needle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: 0% 50%;
+  pointer-events: none;
+}
+
+.angle-dial-hub {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  margin-left: -2.5px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  pointer-events: none;
+}
+
+.dial-deg {
+  min-width: 34px;
+  text-align: right;
+}
+
+/* Color Grading Preset Chips & Tint Swatches */
+.color-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.color-chip {
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.color-chip:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.color-chip[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.tint-picker-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tint-picker-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.tint-picker-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+input[type="color"].color-input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="color"].color-input::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+input[type="color"].color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 2px;
+}
+
+.swatch-row {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+
+.swatch-btn {
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--swatch-color);
+  cursor: pointer;
+  transition: transform 120ms var(--ease), box-shadow 120ms var(--ease), border-color 120ms var(--ease);
+}
+
+.swatch-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.swatch-btn[data-active="true"] {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--bg-panel), 0 0 0 3.5px var(--accent);
+}
+
+/* Export Resolution Scale & Segmented Controls */
+.export-scale-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.export-seg-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.export-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.export-seg-btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.export-seg-btn[data-active="true"] {
+  background: var(--bg-active);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.export-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}

@@ -1,10 +1,12 @@
 import { Download } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExportDialog, type VideoExportFormat } from "./components/ExportDialog";
+import { ExportDialog, type ExportScale, type VideoExportFormat } from "./components/ExportDialog";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { MediaSidebar, type MediaInfo, type StudioPreset } from "./components/MediaSidebar";
 import { PreviewStage } from "./components/PreviewStage";
+import { drawBeaconToCanvas } from "./engine/beacon";
 import { drawAsciiTextToCanvas } from "./engine/canvasText";
+import { applyColorGradeToCanvas2d } from "./engine/colorGrade";
 import { drawDotMatrixToCanvas } from "./engine/dotMatrix";
 import { renderLineArtGrid } from "./engine/lineArt";
 import { GridBufferPool, sampleFrame } from "./engine/sampler";
@@ -20,6 +22,7 @@ import {
 } from "./engine/storage";
 import { WebGLAsciiRenderer } from "./engine/webglRenderer";
 import {
+  DEFAULT_COLOR_GRADE,
   DEFAULT_CONFIG,
   type AsciiTextOutput,
   type GridSample,
@@ -177,9 +180,20 @@ export function App() {
   splitPosRef.current = splitPos;
   playingRef.current = playing;
 
+  const isWebcamRef = useRef(Boolean(media.isWebcam));
+  isWebcamRef.current = Boolean(media.isWebcam);
+
+  // Debounced persistence (280ms) to avoid synchronous localStorage writes on every slider tick
   useEffect(() => {
-    saveStoredConfig(config);
+    const timer = window.setTimeout(() => saveStoredConfig(config), 280);
+    return () => window.clearTimeout(timer);
   }, [config]);
+
+  useEffect(() => {
+    const flush = () => saveStoredConfig(configRef.current);
+    window.addEventListener("beforeunload", flush);
+    return () => window.removeEventListener("beforeunload", flush);
+  }, []);
 
   const stopWebcamStream = useCallback(() => {
     if (webcamStreamRef.current) {
@@ -226,7 +240,7 @@ export function App() {
   }, []);
 
   const renderOnce = useCallback(
-    (timeSec: number) => {
+    (timeSec: number, outputScale = 1, forceNoSplit = false) => {
       const canvas = outputCanvasRef.current;
       if (!canvas) return;
       lastRenderTimeRef.current = timeSec;
@@ -256,8 +270,19 @@ export function App() {
           srcW = media.width;
           srcH = media.height;
         }
-        const splitFrac = splitRef.current && kind !== "procedural-3d" ? splitPosRef.current / 100 : -1;
-        const dims = glRenderer.render(canvas, cfg, kind, srcEl, srcW, srcH, timeSec, splitFrac);
+        const splitFrac = !forceNoSplit && splitRef.current && kind !== "procedural-3d" ? splitPosRef.current / 100 : -1;
+        const dims = glRenderer.render(
+          canvas,
+          cfg,
+          kind,
+          srcEl,
+          srcW,
+          srcH,
+          timeSec,
+          splitFrac,
+          outputScale,
+          isWebcamRef.current,
+        );
         if (dims) syncGridDims(dims.cols, dims.rows);
       } else {
         const ctx = canvas.getContext("2d");
@@ -281,34 +306,45 @@ export function App() {
           sample = sampleFrame(raw, cfg.common, poolRef.current);
         }
 
-        if (cfg.mode === "dot-matrix") {
+        if (cfg.mode === "beacon") {
           if (!sample) return;
           lastTextOutRef.current = null;
-          const dotPitch = Math.max(4, Math.round(cfg.common.fontSizePx * 0.72));
+          const beaconPitch = Math.max(4, Math.round(cfg.common.fontSizePx * 0.78 * outputScale));
+          drawBeaconToCanvas(ctx, canvas, sample, cfg.beacon, beaconPitch);
+          applyColorGradeToCanvas2d(ctx, canvas, cfg.colorGrade);
+          syncGridDims(sample.cols, sample.rows);
+        } else if (cfg.mode === "dot-matrix") {
+          if (!sample) return;
+          lastTextOutRef.current = null;
+          const dotPitch = Math.max(4, Math.round(cfg.common.fontSizePx * 0.72 * outputScale));
           drawDotMatrixToCanvas(ctx, canvas, sample, cfg.dotMatrix, dotPitch);
+          applyColorGradeToCanvas2d(ctx, canvas, cfg.colorGrade);
           syncGridDims(sample.cols, sample.rows);
         } else if (cfg.mode === "line-art") {
           if (!sample) return;
           const out = renderLineArtGrid(sample, cfg.lineArt);
           lastTextOutRef.current = out;
-          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx * outputScale, cfg.common.cellAspect);
+          applyColorGradeToCanvas2d(ctx, canvas, cfg.colorGrade);
           syncGridDims(out.cols, out.rows);
         } else if (cfg.mode === "truecolor-ansi") {
           if (!sample) return;
           const out = renderTrueColorAnsi(sample, cfg.trueColorAnsi);
           lastTextOutRef.current = out;
-          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx * outputScale, cfg.common.cellAspect);
+          applyColorGradeToCanvas2d(ctx, canvas, cfg.colorGrade);
           syncGridDims(out.cols, out.rows);
         } else {
           const procRows = Math.max(18, Math.round(cfg.common.columns * 0.48));
           const out = renderSdf3d(isProceduralSdf ? null : sample, cfg.sdf3d, timeSec, { cols: cfg.common.columns, rows: procRows }, cfg.common.cellAspect);
           lastTextOutRef.current = out;
-          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx, cfg.common.cellAspect);
+          drawAsciiTextToCanvas(ctx, canvas, out, cfg.common.fontSizePx * outputScale, cfg.common.cellAspect);
+          applyColorGradeToCanvas2d(ctx, canvas, cfg.colorGrade);
           syncGridDims(out.cols, out.rows);
         }
 
         // Canvas2D fallback split-compare overlay (not needed when WebGL2 draws split directly on GPU)
-        if (splitRef.current && kind !== "procedural-3d") {
+        if (!forceNoSplit && splitRef.current && kind !== "procedural-3d") {
           const cmp = compareCanvasRef.current;
           const drawSource = kind === "video" ? sourceVideoElRef.current : sourceImageRef.current;
           if (cmp && drawSource) {
@@ -328,7 +364,7 @@ export function App() {
   // Build plain/ANSI text output strictly on demand for clipboard copy & .txt/.ans export
   const computeCurrentTextOutput = useCallback((): AsciiTextOutput | null => {
     const cfg = configRef.current;
-    if (cfg.mode === "dot-matrix") return null;
+    if (cfg.mode === "dot-matrix" || cfg.mode === "beacon") return null;
     const kind = mediaKindRef.current;
     const isProceduralSdf = cfg.mode === "sdf-3d" && (kind === "procedural-3d" || cfg.sdf3d.scene !== "relief");
 
@@ -390,23 +426,23 @@ export function App() {
     };
   }, [loadDemoPhoto, stopWebcamStream]);
 
-  // Real-time RAF loop
+  const isAnimating =
+    (media.kind === "video" && playing) ||
+    (config.mode === "sdf-3d" && config.sdf3d.autoSpin && playing);
+
+  // Decoupled continuous RAF loop — never torn down by slider drags or split-compare moves
   useEffect(() => {
+    if (!isAnimating) return;
+
     let rafId = 0;
     let frameCount = 0;
     let lastFpsStamp = performance.now();
 
     const tick = (now: number) => {
-      const kind = mediaKindRef.current;
-      const cfg = configRef.current;
-      const animating =
-        (kind === "video" && playingRef.current) ||
-        (cfg.mode === "sdf-3d" && cfg.sdf3d.autoSpin && playingRef.current);
-
       renderOnce(now * 0.001);
 
       const vid = sourceVideoElRef.current;
-      if (kind === "video" && vid && Math.abs(vid.currentTime - lastUiTimeRef.current) >= 0.1) {
+      if (mediaKindRef.current === "video" && vid && Math.abs(vid.currentTime - lastUiTimeRef.current) >= 0.1) {
         lastUiTimeRef.current = vid.currentTime;
         setCurrentTime(vid.currentTime);
       }
@@ -414,31 +450,25 @@ export function App() {
       frameCount++;
       const elapsed = now - lastFpsStamp;
       if (elapsed >= 500) {
-        setFps(animating ? Math.round((frameCount * 1000) / elapsed) : 60);
+        setFps(Math.round((frameCount * 1000) / elapsed));
         frameCount = 0;
         lastFpsStamp = now;
       }
 
-      if (animating) {
-        rafId = requestAnimationFrame(tick);
-      }
+      rafId = requestAnimationFrame(tick);
     };
 
-    const kind = media.kind;
-    const shouldLoop =
-      (kind === "video" && playing) ||
-      (config.mode === "sdf-3d" && config.sdf3d.autoSpin && playing);
-
-    if (shouldLoop) {
-      rafId = requestAnimationFrame(tick);
-    } else {
-      renderOnce(performance.now() * 0.001);
-    }
-
+    rafId = requestAnimationFrame(tick);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [config, media, playing, splitCompare, splitPos, renderOnce]);
+  }, [isAnimating, renderOnce]);
+
+  // Single-frame redraw whenever parameters/media/split change while paused or viewing a static photo
+  useEffect(() => {
+    if (isAnimating) return;
+    renderOnce(lastRenderTimeRef.current || performance.now() * 0.001);
+  }, [isAnimating, config, media, splitCompare, splitPos, renderOnce]);
 
   const loadFiles = useCallback(
     async (fileList: FileList | File[]) => {
@@ -539,6 +569,7 @@ export function App() {
         sourceImageRef.current = null;
         sourceVideoElRef.current = vid;
         cachedFrameRef.current = extractSourceToRawFrame(vid, vid.videoWidth, vid.videoHeight);
+        webglRef.current?.invalidateStaticSource();
         setMedia({
           kind: "video",
           name: file.name,
@@ -652,7 +683,7 @@ export function App() {
       mode,
       common: {
         ...prev.common,
-        cellAspect: mode === "dot-matrix" ? 1.0 : 0.52,
+        cellAspect: mode === "dot-matrix" || mode === "beacon" ? 1.0 : 0.52,
       },
     }));
   };
@@ -756,8 +787,16 @@ export function App() {
       ...prev,
       common: {
         ...DEFAULT_CONFIG.common,
-        cellAspect: prev.mode === "dot-matrix" ? 1.0 : 0.52,
+        cellAspect: prev.mode === "dot-matrix" || prev.mode === "beacon" ? 1.0 : 0.52,
       },
+    }));
+  };
+
+  const handleResetColorGrade = () => {
+    setActivePresetId(null);
+    setConfig((prev) => ({
+      ...prev,
+      colorGrade: { ...DEFAULT_COLOR_GRADE },
     }));
   };
 
@@ -784,12 +823,21 @@ export function App() {
     requestAnimationFrame(() => renderOnce(performance.now() * 0.001));
   };
 
-  const handleExportPng = () => {
+  const handleExportImage = (format: "png" | "jpg", scale: ExportScale) => {
     const canvas = outputCanvasRef.current;
     if (!canvas) return;
-    canvas.toBlob((blob) => {
-      if (blob) downloadBlob(blob, `ascii-${config.mode}.png`);
-    }, "image/png");
+    const t = lastRenderTimeRef.current;
+    renderOnce(t, scale, true);
+    const mime = format === "jpg" ? "image/jpeg" : "image/png";
+    const quality = format === "jpg" ? 0.94 : undefined;
+    canvas.toBlob(
+      (blob) => {
+        renderOnce(t, 1, false);
+        if (blob) downloadBlob(blob, `glyphforge-${config.mode}-${scale}x.${format}`);
+      },
+      mime,
+      quality,
+    );
   };
 
   const handleExportText = () => {
@@ -810,11 +858,13 @@ export function App() {
     fps: targetFps,
     durationSec,
     includeAudio,
+    scale,
   }: {
     format: VideoExportFormat;
     fps: number;
     durationSec: number;
     includeAudio: boolean;
+    scale: ExportScale;
   }) => {
     const canvas = outputCanvasRef.current;
     if (!canvas) return;
@@ -856,7 +906,7 @@ export function App() {
             });
           }
 
-          renderOnce(t);
+          renderOnce(t, scale, true);
           const jpgBlob = await new Promise<Blob>((resolve, reject) => {
             canvas.toBlob(
               (b) => (b ? resolve(b) : reject(new Error("Gagal mengambil frame kanvas."))),
@@ -867,7 +917,7 @@ export function App() {
           fd.append("frames", jpgBlob, `frame_${String(i).padStart(5, "0")}.jpg`);
 
           if (i % 4 === 0 || i === totalFrames - 1) {
-            setExportingMsg(`Merender frame ${i + 1}/${totalFrames}…`);
+            setExportingMsg(`Merender frame ${i + 1}/${totalFrames} (${scale}×)…`);
             await new Promise((r) => setTimeout(r, 0));
           }
         }
@@ -995,11 +1045,16 @@ export function App() {
       setExportingMsg(null);
     } finally {
       exportAbortRef.current = null;
+      renderOnce(lastRenderTimeRef.current, 1, false);
       setPlaying(wasPlaying);
     }
   };
 
-  const hasTextGrid = config.mode !== "dot-matrix";
+  const hasTextGrid = config.mode !== "dot-matrix" && config.mode !== "beacon";
+  const baseCanvasSize = {
+    width: outputCanvasRef.current?.width || Math.max(640, gridDims.cols * 9),
+    height: outputCanvasRef.current?.height || Math.max(480, gridDims.rows * 9),
+  };
 
   return (
     <div className="studio-shell">
@@ -1117,6 +1172,7 @@ export function App() {
           onChangeSplitPos={setSplitPos}
           onOrbitDelta={handleOrbitDelta}
           playing={playing}
+          isAnimating={isAnimating}
           loop={loop}
           muted={muted}
           currentTime={currentTime}
@@ -1151,6 +1207,15 @@ export function App() {
             setActivePresetId(null);
             setConfig((prev) => ({ ...prev, dotMatrix: { ...prev.dotMatrix, ...patch } }));
           }}
+          onUpdateBeacon={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, beacon: { ...prev.beacon, ...patch } }));
+          }}
+          onUpdateColorGrade={(patch) => {
+            setActivePresetId(null);
+            setConfig((prev) => ({ ...prev, colorGrade: { ...prev.colorGrade, ...patch } }));
+          }}
+          onResetColorGrade={handleResetColorGrade}
           onUpdateSdf3d={(patch) => {
             setActivePresetId(null);
             setConfig((prev) => ({ ...prev, sdf3d: { ...prev.sdf3d, ...patch } }));
@@ -1177,9 +1242,10 @@ export function App() {
         isWebcam={Boolean(media.isWebcam)}
         hasTextOutput={hasTextGrid}
         backendOk={backendOk}
+        baseCanvasSize={baseCanvasSize}
         exportingMsg={exportingMsg}
         onCancelExport={() => exportAbortRef.current?.abort()}
-        onExportPng={handleExportPng}
+        onExportImage={handleExportImage}
         onExportText={handleExportText}
         onExportAnsi={handleExportAnsi}
         onExportVideo={handleExportVideo}

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { computeBeaconField } from "./beacon";
+import { applyColorGradeRgb, hexToRgb01, isColorGradeActive } from "./colorGrade";
 import { quantizeWithBayer } from "./dotMatrix";
 import { renderLineArtGrid } from "./lineArt";
 import { computeGridDimensions, sampleFrame } from "./sampler";
 import { renderSdf3d } from "./sdf3d";
 import { renderTrueColorAnsi, toAnsiString } from "./trueColorAnsi";
 import { parseCustomPresetsJson, sanitizeConfig } from "./storage";
-import { DEFAULT_CONFIG, type RawFrameInput } from "./types";
+import { DEFAULT_BEACON, DEFAULT_COLOR_GRADE, DEFAULT_CONFIG, type RawFrameInput } from "./types";
 
 function makeSolidFrame(width: number, height: number, r: number, g: number, b: number): RawFrameInput {
   const rgba = new Uint8ClampedArray(width * height * 4);
@@ -152,11 +154,86 @@ describe("ASCII Studio Engine — Task 3: Pixel-Grid / Dot-Matrix & SDF 3D ASCII
 });
 
 describe("GlyphForge Persistence & Presets (storage)", () => {
-  it("sanitizes partial or invalid configs safely back to defaults", () => {
+  it("sanitizes partial or invalid configs safely back to defaults (including v1 -> v2.1 Beacon/ColorGrade)", () => {
     const clean = sanitizeConfig({ mode: "invalid-mode", common: { columns: 160 } });
     expect(clean.mode).toBe(DEFAULT_CONFIG.mode);
     expect(clean.common.columns).toBe(160);
     expect(clean.dotMatrix.shape).toBe(DEFAULT_CONFIG.dotMatrix.shape);
+    expect(clean.beacon.tail).toBe(DEFAULT_BEACON.tail);
+    expect(clean.colorGrade.preset).toBe(DEFAULT_COLOR_GRADE.preset);
+
+    const beaconCfg = sanitizeConfig({ mode: "beacon", beacon: { tail: 0.9, directionDeg: 45 } });
+    expect(beaconCfg.mode).toBe("beacon");
+    expect(beaconCfg.beacon.tail).toBe(0.9);
+    expect(beaconCfg.beacon.directionDeg).toBe(45);
+    expect(beaconCfg.beacon.coverage).toBe(DEFAULT_BEACON.coverage);
+  });
+
+  it("renders Beacon mode with clean coverage gating, white source mode, and directional light tail", () => {
+    const w = 16;
+    const h = 8;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    // Single bright beacon cluster at x=2..3, y=3..4 on pure black background
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const bright = x >= 2 && x <= 3 && y >= 3 && y <= 4;
+        const i = (y * w + x) * 4;
+        rgba[i] = bright ? 60 : 0;
+        rgba[i + 1] = bright ? 220 : 0;
+        rgba[i + 2] = bright ? 255 : 0;
+        rgba[i + 3] = 255;
+      }
+    }
+    const grid = sampleFrame(
+      { width: w, height: h, rgba },
+      { ...DEFAULT_CONFIG.common, columns: 16, cellAspect: 1.0, contrast: 1.0, saturation: 1.0 },
+    );
+
+    const field = computeBeaconField(grid, {
+      ...DEFAULT_BEACON,
+      coverage: 0.7,
+      tail: 0.8,
+      directionDeg: 0, // trail extends toward +X (right)
+      colorSource: "source",
+    });
+
+    // Background far away stays clean dark (0)
+    expect(field.intensity[0]).toBe(0);
+    expect(field.rgb[0]! + field.rgb[1]! + field.rgb[2]!).toBe(0);
+
+    // Bright center has high tier (solid block) and tail bleeds to the right (x=6, y=3)
+    const centerIdx = 3 * 16 + 3;
+    const trailIdx = 3 * 16 + 6;
+    expect(field.glyphTier[centerIdx]).toBeGreaterThanOrEqual(5);
+    expect(field.rgb[trailIdx * 3 + 2]!).toBeGreaterThan(20);
+
+    // White source mode yields neutral RGB channels
+    const whiteField = computeBeaconField(grid, { ...DEFAULT_BEACON, tail: 0, colorSource: "white" });
+    expect(whiteField.rgb[centerIdx * 3]).toBe(whiteField.rgb[centerIdx * 3 + 1]);
+    expect(whiteField.rgb[centerIdx * 3 + 1]).toBe(whiteField.rgb[centerIdx * 3 + 2]);
+  });
+
+  it("applies global Color Grading presets, tint overlay/screen/multiply, grayscale, and hue shift", () => {
+    expect(isColorGradeActive(DEFAULT_COLOR_GRADE)).toBe(false);
+    expect(isColorGradeActive({ ...DEFAULT_COLOR_GRADE, tintOpacity: 0.5 })).toBe(true);
+    expect(hexToRgb01("#34C759")[1]).toBeGreaterThan(0.75);
+
+    const [mr, mg, mb] = applyColorGradeRgb(0.7, 0.7, 0.7, { ...DEFAULT_COLOR_GRADE, preset: "matrix" });
+    expect(mg).toBeGreaterThan(mr * 3);
+    expect(mg).toBeGreaterThan(mb * 2);
+
+    const [gr, gg, gb] = applyColorGradeRgb(0.9, 0.2, 0.1, { ...DEFAULT_COLOR_GRADE, grayscale: 1.0 });
+    expect(gr).toBeCloseTo(gg, 4);
+    expect(gg).toBeCloseTo(gb, 4);
+
+    const [tr, tg, tb] = applyColorGradeRgb(0.6, 0.6, 0.6, {
+      ...DEFAULT_COLOR_GRADE,
+      tintHex: "#34C759",
+      tintOpacity: 0.75,
+      tintBlend: "overlay",
+    });
+    expect(tg).toBeGreaterThan(tr);
+    expect(tg).toBeGreaterThan(tb);
   });
 
   it("parses both single and array JSON preset exports and rejects malformed entries", () => {
